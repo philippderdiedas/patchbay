@@ -43,6 +43,8 @@
       <span class="muted">{{ c.t.s("how our users dial the peer, e.g. 78 → 781020") }}</span></td></tr>
     <tr><th>{{ c.t.s("Our login at the peer") }}</th><td><input name="iax_username" value="{{ t.iax_user_str() }}" required pattern="[A-Za-z0-9_\-]{1,40}" maxlength="40" class="short">
       <span class="muted">{{ c.t.s("the name the peer has given this PBX (its trunk name for us)") }}</span></td></tr>
+    <tr><th>{{ c.t.s("Login of the peer here") }}</th><td><input name="peer_login" value="{{ t.asterisk_ref }}" pattern="[A-Za-z0-9_\-]{1,40}" maxlength="40" class="short" placeholder="site&lt;{{ c.t.s("prefix") }}&gt;">
+      <span class="muted">{{ c.t.s("the name the peer logs in with here (our trunk name for it); empty: site + prefix. Set it when an existing peer already uses another name.") }}</span></td></tr>
     <tr><th>{{ c.t.s("Address of the peer") }}</th><td><select name="iax_mode">
         <option value="static" {% if t.iax_mode == "static" %}selected{% endif %}>{{ c.t.s("fixed (both sides have a fixed address)") }}</option>
         <option value="register" {% if t.iax_mode == "register" %}selected{% endif %}>{{ c.t.s("we register at the peer (our address changes)") }}</option>
@@ -52,7 +54,7 @@
       <input name="port" type="number" value="{{ t.port.unwrap_or(4569) }}" class="short"></td></tr>
     <tr><th>{{ c.t.s("Shared secret") }}</th><td><input name="secret" type="password" autocomplete="new-password" minlength="16"
         placeholder="{% if t.has_secret %}{{ c.t.s("set – leave empty to keep") }}{% else %}{{ c.t.s("at least 16 characters, same on both sides") }}{% endif %}">
-      <span class="muted">{{ c.t.s("The peer logs in here as") }} <code>site{% if t.prefix_str().is_empty() %}&lt;prefix&gt;{% else %}{{ t.prefix_str() }}{% endif %}</code>. {{ c.t.s("Caller IDs go out as plain extensions; the peer puts its prefix for us in front.") }}</span></td></tr>
+      <span class="muted">{{ c.t.s("Caller IDs go out as plain extensions; the peer puts its prefix for us in front (or a dial rule adds a prefix for IAX).") }}</span></td></tr>
     <tr><th>{{ c.t.s("Options") }}</th><td>
       <label style="display:block"><input type="checkbox" name="enabled" {% if t.enabled %}checked{% endif %}> {{ c.t.s("active") }}</label>
       <label style="display:block"><input type="checkbox" name="encryption" {% if t.encryption %}checked{% endif %}> {{ c.t.s("Encryption (AES, enforced)") }}</label>
@@ -112,12 +114,12 @@
   <p class="muted">{{ c.t.s("The dialled number is normalised first (leading zeros removed: 01020 → 1020). No matching rule: the call is rejected.") }}</p>
   {% if t.is_sip() %}<p class="muted">{{ c.t.s("Callers on the blocklist hear busy before any rule is checked.") }}</p>{% endif %}
   <div class="tablewrap"><table>
-    <tr><th>{{ c.t.s("Priority") }}</th><th>{{ c.t.s("Prefix") }}</th><th>{{ c.t.s("Length") }}</th><th>{{ c.t.s("Action") }}</th><th>{{ c.t.s("Details") }}</th><th></th></tr>
+    <tr><th>{{ c.t.s("Priority") }}</th><th>{{ c.t.s("Prefix") }}</th><th>{{ c.t.s("Length") }}</th><th>{{ c.t.s("Strip") }}</th><th>{{ c.t.s("Action") }}</th><th>{{ c.t.s("Details") }}</th><th></th></tr>
     {% for r in rules %}
-    <tr><td>{{ r.priority }}</td><td><code>{{ r.match_prefix }}</code></td><td>{{ r.min_len }}–{{ r.max_str() }}</td><td>{{ c.t.s(r.action.as_str()) }}</td>
+    <tr><td>{{ r.priority }}</td><td><code>{{ r.match_prefix }}</code></td><td>{{ r.min_len }}–{{ r.max_str() }}</td><td>{% if r.strip_digits > 0 %}{{ r.strip_digits }}{% else %}–{% endif %}</td><td>{{ c.t.s(r.action.as_str()) }}</td>
       <td>{% if r.action == "internal" %}{% for k in r.kinds %}{{ c.t.s(k.as_str()) }} {% endfor %}{% else %}{{ c.tdesc(r.target_desc.clone().unwrap_or_default().as_str()) }}{% endif %}</td>
       <td class="actions"><button type="button" data-fill="trunk-rule-form" data-v-id="{{ r.id }}" data-v-priority="{{ r.priority }}" data-v-match_prefix="{{ r.match_prefix }}"
-          data-v-min_len="{{ r.min_len }}" data-v-max_len="{{ r.max_value() }}" data-v-action="{{ r.action }}" data-v-kinds="{{ r.kinds_list() }}"
+          data-v-min_len="{{ r.min_len }}" data-v-max_len="{{ r.max_value() }}" data-v-strip_digits="{{ r.strip_digits }}" data-v-action="{{ r.action }}" data-v-kinds="{{ r.kinds_list() }}"
           data-v-kind="{{ r.target_kind_str() }}" data-v-value="{{ r.target_value_str() }}">{{ c.t.s("Edit") }}</button>
         <form class="inline" method="post" action="/admin/trunks/{{ t.id }}/rules/{{ r.id }}/delete"><button class="danger">{{ c.t.s("Remove") }}</button></form></td></tr>
     {% endfor %}
@@ -129,6 +131,7 @@
       <label>{{ c.t.s("Priority") }} <input name="priority" type="number" value="50" class="short"></label>
       <label>{{ c.t.s("Prefix") }} <input name="match_prefix" pattern="[0-9]*" class="short" placeholder="{{ c.t.s("any") }}"></label>
       <label>{{ c.t.s("Length") }} <input name="min_len" type="number" value="1" min="1" max="20" class="short"> – <input name="max_len" type="number" min="1" max="20" class="short" placeholder="∞"></label>
+      <label title="{{ c.t.s("digits cut off the front before the number is used, e.g. 3: 2061000 → 1000") }}">{{ c.t.s("Strip digits") }} <input name="strip_digits" type="number" value="0" min="0" max="10" class="short"></label>
       <label>{{ c.t.s("Action") }} <select name="action">
         <option value="internal">{{ c.t.s("internal") }}</option><option value="target">{{ c.t.s("target") }}</option>
         <option value="outbound">{{ c.t.s("outbound") }}</option><option value="reject">{{ c.t.s("reject") }}</option>

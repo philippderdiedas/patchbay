@@ -225,7 +225,12 @@ behind a dynamic IP: `register => <our login>:<secret>@<host>` keeps the peer in
 every minute and retried without end) or *the peer registers here* (its address changes:
 `host = dynamic`, no IP list, only login `site<prefix>` and the shared secret protect it, so the IAX
 port must be reachable for it). Status and "Register now" on the trunk page, `PBX Trunk` in the
-monitoring (CRIT while the registration does not stand or the peer has not registered). The dial rules are not tied to the
+monitoring (CRIT while the registration does not stand or the peer has not registered).
+**Replacing an older PBX without changes at the peers:** "Login of the peer here" takes the name a
+peer already uses (instead of `site<prefix>`, e.g. `fabi`); a trunk inbound rule can strip digits
+(match `206`, length 7, strip 3: `2061000` → internal `1000`); a dial rule's "Prefix before the
+extension (IAX)" sends our callers as e.g. `206` + extension to peers that expect that (transit
+calls keep their number). The dial rules are not tied to the
 number plan; Admin → Permissions & routes has a tester that shows which way a number would take.
 Phones are expected to send the complete number (no digit-by-digit dialling).
 

@@ -1526,6 +1526,9 @@ pub struct RouteEdit {
     clip_mode: String,
     clip_did_id: Option<i32>,
     route_class: String,
+    /// IAX: digits in front of the caller's own extension (peers expecting e.g. 206XXXX)
+    #[sqlx(default)]
+    cid_prefix: String,
 }
 
 /// Trunks one dial rule can list (form: one select per position).
@@ -1578,7 +1581,7 @@ pub async fn route_new(State(app): State<AppState>, Admin(a): Admin) -> Result<R
 pub async fn route_edit(State(app): State<AppState>, Admin(a): Admin, Path(id): Path<i32>) -> Result<Response, AppError> {
     let r: RouteEdit = sqlx::query_as(
         "SELECT id, priority, name, match_prefix, min_len, max_len, action::text AS action,
-                ARRAY(SELECT trunk_id FROM route_trunks WHERE route_id = r.id ORDER BY position) AS trunk_ids, strip_digits, prepend,
+                ARRAY(SELECT trunk_id FROM route_trunks WHERE route_id = r.id ORDER BY position) AS trunk_ids, strip_digits, prepend, cid_prefix,
                 clip_mode::text AS clip_mode, clip_did_id, route_class FROM outbound_routes r WHERE id = $1",
 )
     .bind(id)
@@ -1608,6 +1611,8 @@ pub struct RouteForm {
     #[serde(default)]
     clip_did_id: String,
     route_class: String,
+    #[serde(default)]
+    cid_prefix: String,
 }
 
 /// (max_len, trunk ids in order, clip_did_id) of a checked route form
@@ -1626,6 +1631,9 @@ fn check_route(f: &RouteForm) -> Result<CheckedRoute, AppError> {
     }
     if !(0..=999).contains(&f.priority) || !(1..=30).contains(&f.min_len) || !(0..=20).contains(&f.strip_digits) {
         return Err(AppError::BadRequest("Priority 0–999, min. length 1–30, strip 0–20.".into()));
+    }
+    if !f.cid_prefix.trim().chars().all(|c| c.is_ascii_digit()) || f.cid_prefix.trim().len() > 8 {
+        return Err(AppError::BadRequest("Prefix before the extension: up to 8 digits.".into()));
     }
     if !f.prepend.chars().all(|c| c.is_ascii_digit() || c == '+') || f.prepend.len() > 10 {
         return Err(AppError::BadRequest("Prepend: digits only.".into()));
@@ -1675,12 +1683,12 @@ pub async fn route_save(
     let trunks = if f.action == "route" { trunks } else { vec![] };
     let sql = if id == "new" {
         "INSERT INTO outbound_routes (priority, name, match_prefix, min_len, max_len, action, strip_digits, prepend,
-                                      clip_mode, clip_did_id, route_class)
-         VALUES ($2, $3, $4, $5, $6, $7::route_action, $8, $9, $10::clip_mode, $11, $12) RETURNING id"
+                                      clip_mode, clip_did_id, route_class, cid_prefix)
+         VALUES ($2, $3, $4, $5, $6, $7::route_action, $8, $9, $10::clip_mode, $11, $12, $13) RETURNING id"
     } else {
         "UPDATE outbound_routes SET priority = $2, name = $3, match_prefix = $4, min_len = $5, max_len = $6,
                 action = $7::route_action, strip_digits = $8, prepend = $9, clip_mode = $10::clip_mode,
-                clip_did_id = $11, route_class = $12
+                clip_did_id = $11, route_class = $12, cid_prefix = $13
          WHERE id = $1 RETURNING id"
     };
     let mut tx = app.db.begin().await.map_err(anyhow::Error::from)?;
@@ -1697,6 +1705,7 @@ pub async fn route_save(
         .bind(&f.clip_mode)
         .bind(did)
         .bind(&f.route_class)
+        .bind(f.cid_prefix.trim())
         .fetch_optional(&mut *tx)
         .await
         .map_err(|e| AppError::BadRequest(format!("Saving failed: {e}")))?

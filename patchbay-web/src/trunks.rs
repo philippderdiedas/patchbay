@@ -414,6 +414,7 @@ pub struct RuleRow {
     max_len: Option<i16>,
     action: String,
     kinds: Vec<String>,
+    strip_digits: i16,
     target_desc: Option<String>,
     target_kind: Option<String>,
     target_value: Option<String>,
@@ -465,7 +466,7 @@ async fn load(db: &PgPool, id: i32) -> Result<TrunkRow, AppError> {
 
 async fn page(app: &AppState, a: &crate::auth::CurrentUser, t: TrunkRow, is_new: bool) -> Result<Response, AppError> {
     let rules = sqlx::query_as(&format!(
-        "SELECT r.id, r.priority, r.match_prefix, r.min_len, r.max_len, r.action, r.kinds, {TARGET_DESC} AS target_desc,
+        "SELECT r.id, r.priority, r.match_prefix, r.min_len, r.max_len, r.action, r.kinds, r.strip_digits, {TARGET_DESC} AS target_desc,
                 t.kind::text AS target_kind, {} AS target_value
          FROM trunk_inbound_rules r LEFT JOIN targets t ON t.id = r.target_id {TARGET_JOINS}
          WHERE r.trunk_id = $1 ORDER BY r.priority, length(r.match_prefix) DESC",
@@ -553,6 +554,9 @@ pub struct TrunkForm {
     name: String,
     #[serde(default)]
     site_prefix: String,
+    /// IAX: the name the peer logs in with here (our section name for it); empty: site<prefix>
+    #[serde(default)]
+    peer_login: String,
     /// IAX: static | register | dynamic
     #[serde(default)]
     iax_mode: String,
@@ -803,7 +807,26 @@ pub async fn trunk_save(State(app): State<AppState>, Admin(a): Admin, Path(id): 
         s => Some(crypto::encrypt(&key, s).map_err(AppError::Internal)?),
     };
     let classes: Vec<String> = f.classes.iter().filter(|c| !c.is_empty()).cloned().collect();
-    let asterisk_ref = format!("site{prefix}");
+    // the name the peer logs in with here (our section for it): site<prefix>, or the name an existing
+    // peer already uses (e.g. when it replaces an older PBX)
+    let asterisk_ref = match f.peer_login.trim() {
+        "" => format!("site{prefix}"),
+        n if n.len() <= 40 && n.chars().all(|c| c.is_ascii_alphanumeric() || "_-".contains(c)) => n.to_string(),
+        _ => return Err(AppError::BadRequest("Login of the peer here: 1–40 letters, digits, _ or -.".into())),
+    };
+    // one section name per trunk (SIP trunks are named sip-<n>)
+    if asterisk_ref.starts_with("sip-") {
+        return Err(AppError::BadRequest("Login of the peer here: names sip-… belong to SIP trunks.".into()));
+    }
+    let taken: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM trunks WHERE asterisk_ref = $1 AND deleted_at IS NULL AND id <> $2)")
+        .bind(&asterisk_ref)
+        .bind(id)
+        .fetch_one(&app.db)
+        .await
+        .map_err(anyhow::Error::from)?;
+    if taken {
+        return Err(AppError::BadRequest(format!("Login of the peer here: {asterisk_ref} is already used by another trunk.")));
+    }
     let calltoken = if f.calltoken == "auto" { "auto" } else { "yes" };
     let max = f.max_channels.parse::<i32>().ok().filter(|m| (1..=100).contains(m));
     let saved: i32 = if is_new {
@@ -933,6 +956,9 @@ pub struct RuleForm {
     kind: String,
     #[serde(default)]
     value: String,
+    /// digits cut off the front before the number is used (e.g. 206XXXX -> XXXX)
+    #[serde(default)]
+    strip_digits: String,
     /// set when editing a rule (Edit button)
     #[serde(default)]
     id: String,
@@ -949,6 +975,10 @@ pub async fn rule_add(State(app): State<AppState>, Admin(a): Admin, Path(id): Pa
     }
     let kinds: Vec<String> = f.kinds.iter().filter(|k| KINDS.contains(&k.as_str())).cloned().collect();
     let max_len = f.max_len.trim().parse::<i16>().ok();
+    let strip: i16 = match f.strip_digits.trim() {
+        "" => 0,
+        s => s.parse().ok().filter(|n| (0..=10).contains(n)).ok_or_else(|| AppError::BadRequest("Strip digits: 0–10.".into()))?,
+    };
     let rid: Option<i32> = match f.id.trim() {
         "" => None,
         r => Some(r.parse().map_err(|_| AppError::BadRequest("Invalid rule.".into()))?),
@@ -993,10 +1023,10 @@ pub async fn rule_add(State(app): State<AppState>, Admin(a): Admin, Path(id): Pa
     };
     let n = sqlx::query(if rid.is_some() {
         "UPDATE trunk_inbound_rules SET priority = $2, match_prefix = $3, min_len = $4, max_len = $5, action = $6,
-                kinds = $7, target_id = $8 WHERE trunk_id = $1 AND id = $9"
+                kinds = $7, target_id = $8, strip_digits = $10 WHERE trunk_id = $1 AND id = $9"
     } else {
-        "INSERT INTO trunk_inbound_rules (trunk_id, priority, match_prefix, min_len, max_len, action, kinds, target_id)
-         SELECT $1, $2, $3, $4, $5, $6, $7, $8 WHERE $9::int IS NULL"
+        "INSERT INTO trunk_inbound_rules (trunk_id, priority, match_prefix, min_len, max_len, action, kinds, target_id, strip_digits)
+         SELECT $1, $2, $3, $4, $5, $6, $7, $8, $10 WHERE $9::int IS NULL"
     })
     .bind(id)
     .bind(f.priority)
@@ -1007,6 +1037,7 @@ pub async fn rule_add(State(app): State<AppState>, Admin(a): Admin, Path(id): Pa
     .bind(&kinds)
     .bind(target)
     .bind(rid)
+    .bind(strip)
     .execute(&app.db)
     .await
     .map_err(anyhow::Error::from)?

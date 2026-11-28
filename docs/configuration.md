@@ -323,7 +323,9 @@ page has a test run that shows the spoken text and `print()` output.
 **Custom dialplan apps** (Admin → Apps): dialplan written as MiniJinja templates (data: users,
 groups, IVRs, sounds, site), each rendered into its own context `[app-custom-<id>]` and re-rendered
 every minute. `PBX_CUSTOM_DIALPLAN_GUARD=strict` (default) allows only listed applications,
-functions and jump targets; it catches mistakes, it is not a security boundary.
+functions and jump targets (the app itself, other custom apps, `from-device`, `sub-outbound`,
+`sub-user`, `sub-group`, `sub-ivr` and the contexts in `config/asterisk/extensions.d`, see Own
+Asterisk configuration); it catches mistakes, it is not a security boundary.
 
 **Media:** uploads (MP3, M4A, OGG, WAV, FLAC; at most 25 MB per file, 0.2 s to 30 min) are converted
 on upload; each person has a quota of `PBX_MEDIA_MAX_MB`. Music played to external callers (hold
@@ -462,7 +464,8 @@ it.
   groups come from the database, call records, one shared `[general]` each).
 
 Reaching an own context: a custom app (Admin → Apps) with an internal number whose template is
-just `same => n,Goto(myapp,s,1)`; it is then in the number plan, the phone book and selectable as a
+just `same => n,Goto(myapp,s,1)` (the guard of custom apps allows every context defined in
+`extensions.d`); it is then in the number plan, the phone book and selectable as a
 target (IVR key, call group, forwarding). Example for an application on the same host:
 
 ```

@@ -13,7 +13,7 @@ const OUT: &str = "/generated/hints.conf";
 
 async fn render(app: &AppState) -> anyhow::Result<String> {
     let rows: Vec<(i16, String)> = sqlx::query_as(
-        "SELECT extension, string_agg('PJSIP/' || sip_username, '&' ORDER BY ring_order, id)
+        "SELECT extension, string_agg(dial, '&' ORDER BY ring_order, id)
          FROM active_devices GROUP BY extension ORDER BY extension",
     )
     .fetch_all(&app.db)

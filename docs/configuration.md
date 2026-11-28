@@ -427,7 +427,23 @@ Every call to a device carries the call context as SIP headers: `X-PBX-Caller` (
 `X-PBX-Caller-Name` (as shown on phones, incl. phone book names and group prefixes) and `X-PBX-DID`
 (the own number the call came in on, E.164; missing for internal calls). Phones ignore them.
 
-### Mobile phone as a device
+### Driver devices (SCCP, DAHDI …)
+
+A phone behind another channel driver than Patchbay's PJSIP (e.g. a Cisco phone with chan_sccp,
+an analogue phone on a DAHDI card) can be a person's device: Admin → Person → Create device →
+"Driver device" with its **dial string** (`SCCP/1000`). Patchbay dials it by that string (ringing
+with the person's other devices, ring delay, pickup, busy lamps, ring test, click-to-call) and
+recognises its calls by the channel name: the dial string, `-` and the driver's call id
+(`SCCP/1000-0000001a`). Calls from it go through the same checks as from SIP devices (the
+person's dialling permissions, outbound number, feature codes, call list, call window).
+The site loads and configures the driver itself (`config/asterisk`: e.g. `modules.d` and an own
+`sccp.conf`; the module from an own image or a mount): its line sends calls into the context
+`from-device` and shows the person's extension as caller ID. Write the technology as the driver
+names its channels; no `-` in the dial string. Not usable: PJSIP, SIP, IAX2, Local and the other
+drivers whose channels belong to trunks or to the PBX itself. Online state: Asterisk's device state
+of the dial string. Message waiting: set the driver's mailbox to `<extension>@pbx`.
+
+
 
 A person's mobile phone can be added as a device of type "Mobile phone": it rings in parallel with
 their SIP devices (with its own on/off switch and ring delay on the start page) for calls to the

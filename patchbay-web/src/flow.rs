@@ -19,7 +19,7 @@ use axum::{
 use chrono::NaiveTime;
 use sqlx::{FromRow, PgPool};
 
-use crate::{AppError, AppState, ami, auth::Admin, i18n::Tr, ui::{Ctx, render}};
+use crate::{AppError, AppState, auth::Admin, i18n::Tr, ui::{Ctx, render}};
 
 // --- Diagram -------------------------------------------------------------------------------
 
@@ -356,7 +356,7 @@ impl Config {
                 _ => c.recall_s = v.parse().unwrap_or(0),
             }
         }
-        c.registered = ami::contacts().await.ok().map(|m| m.into_keys().collect());
+        c.registered = Some(crate::driverdev::reachable_keys().await.into_iter().collect());
         Ok(c)
     }
 }

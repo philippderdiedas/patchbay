@@ -54,7 +54,7 @@
     <tr>
       <td data-label="{{ c.t.s("No.") }}">{% if let Some(n) = d.number %}{% let num = n.to_string() %}{% include "dial.html" %}{% else %}<span class="muted">–</span>{% endif %}</td>
       <td data-label="{{ c.t.s("Label") }}">{{ d.label }}{% if d.managed_by == "admin" %} <span class="muted">{{ c.t.s("(managed by admin)") }}</span>{% endif %}</td>
-      <td data-label="{{ c.t.s("Type") }}">{% if d.is_mobile() %}{{ c.t.s("Mobile phone") }}{% else %}{{ d.type }} <span class="muted">{{ d.transport }}</span>{% endif %}</td>
+      <td data-label="{{ c.t.s("Type") }}">{% if d.is_mobile() %}{{ c.t.s("Mobile phone") }}{% else if d.is_driver() %}{{ c.t.s("Driver device") }} <span class="muted">{{ d.driver_str() }}</span>{% else %}{{ d.type }} <span class="muted">{{ d.transport }}</span>{% endif %}</td>
       {% if d.is_mobile() %}<td data-label="{{ c.t.s("Status") }}">{% if !d.enabled %}<span class="off">{{ c.t.s("locked") }}</span>{% else %}{{ d.mobile_e164.clone().unwrap_or_default() }}{% endif %}</td>
       {% else %}<td data-label="{{ c.t.s("Status") }}" data-reg="{{ d.id }}">{% if !d.enabled %}<span class="off">{{ c.t.s("locked") }}</span>{% else %}{% let st = d.reg_state() %}<span class="reg reg-{{ st }}">{% if st == "online" %}{{ c.t.s("registered") }}{% else if st == "unreachable" %}{{ c.t.s("not reachable") }}{% else %}{{ c.t.s("not registered") }}{% endif %}</span>{% let det = d.reg_detail() %}{% if !det.is_empty() %}<br><small class="muted">{{ det }}</small>{% endif %}{% endif %}</td>{% endif %}
       <td data-label="{{ c.t.s("Ringing") }}"><form class="inline" method="post" action="/devices/{{ d.id }}">

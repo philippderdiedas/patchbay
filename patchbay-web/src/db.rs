@@ -26,6 +26,9 @@ pub struct DeviceRow {
     /// type "mobile": the mobile number (E.164) that rings in parallel
     #[sqlx(default)]
     pub mobile_e164: Option<String>,
+    /// type "driver": how to dial it (another channel driver, e.g. SCCP/1000)
+    #[sqlx(default)]
+    pub driver_dial: Option<String>,
     /// Live registration (filled from Asterisk, not stored)
     #[sqlx(skip)]
     pub reg: Option<crate::ami::Contact>,
@@ -35,6 +38,12 @@ impl DeviceRow {
     /// A mobile phone that rings in parallel (no SIP account, no registration)
     pub fn is_mobile(&self) -> bool {
         self.r#type == "mobile"
+    }
+    pub fn is_driver(&self) -> bool {
+        self.r#type == "driver"
+    }
+    pub fn driver_str(&self) -> String {
+        self.driver_dial.clone().unwrap_or_default()
     }
     /// direct number as text ("" without one)
     pub fn num(&self) -> String {
@@ -77,6 +86,17 @@ pub async fn with_registration(mut devices: Vec<DeviceRow>) -> Vec<DeviceRow> {
     if let Ok(contacts) = crate::ami::contacts().await {
         for d in &mut devices {
             d.reg = contacts.get(&d.sip_username).cloned();
+        }
+    }
+    // driver devices: Asterisk's device state of their channel driver (no SIP registration)
+    for d in &mut devices {
+        if let Some(dial) = d.driver_dial.clone() {
+            d.reg = crate::driverdev::device_state(&dial).await.filter(|s| crate::driverdev::state_online(s)).map(|s| crate::ami::Contact {
+                status: "Reachable".into(),
+                rtt_ms: None,
+                user_agent: s,
+                addr: dial,
+            });
         }
     }
     devices
@@ -146,7 +166,7 @@ pub async fn user_extension(db: &PgPool, user_id: i32) -> Result<i16> {
 pub async fn devices_of(db: &PgPool, user_id: i32) -> Result<Vec<DeviceRow>> {
     Ok(sqlx::query_as(
         "SELECT id, number, label, type::text AS type, managed_by::text AS managed_by, transport::text AS transport, srtp,
-                enabled, ring, ring_delay_s, sip_username, admin_locked, mobile_e164
+                enabled, ring, ring_delay_s, sip_username, admin_locked, mobile_e164, driver_dial
          FROM devices WHERE user_id = $1 AND deleted_at IS NULL ORDER BY number",
     )
     .bind(user_id)
@@ -157,7 +177,7 @@ pub async fn devices_of(db: &PgPool, user_id: i32) -> Result<Vec<DeviceRow>> {
 pub async fn device_of(db: &PgPool, user_id: i32, device_id: i32) -> Result<Option<DeviceRow>> {
     Ok(sqlx::query_as(
         "SELECT id, number, label, type::text AS type, managed_by::text AS managed_by, transport::text AS transport, srtp,
-                enabled, ring, ring_delay_s, sip_username, admin_locked, mobile_e164
+                enabled, ring, ring_delay_s, sip_username, admin_locked, mobile_e164, driver_dial
          FROM devices WHERE user_id = $1 AND id = $2 AND deleted_at IS NULL",
     )
     .bind(user_id)
@@ -205,7 +225,7 @@ pub async fn create_device(
         "INSERT INTO devices (user_id, number, label, type, managed_by, sip_username, ha1, transport, srtp)
          VALUES ($1, $2, $3, $4::device_type, $5::managed_by, $6, $7, $8::sip_transport, $9)
          RETURNING id, number, label, type::text AS type, managed_by::text AS managed_by, transport::text AS transport, srtp,
-                   enabled, ring, ring_delay_s, sip_username, admin_locked, mobile_e164",
+                   enabled, ring, ring_delay_s, sip_username, admin_locked, mobile_e164, driver_dial",
     )
     .bind(user_id)
     .bind(number)
@@ -231,7 +251,7 @@ pub async fn create_mobile_device(db: &PgPool, user_id: i32, label: &str, e164: 
         "INSERT INTO devices (user_id, number, label, type, managed_by, sip_username, ha1, mobile_e164)
          SELECT id, NULL, $2, 'mobile'::device_type, $3::managed_by, $4, $5, $6 FROM users WHERE id = $1 AND deleted_at IS NULL
          RETURNING id, number, label, type::text AS type, managed_by::text AS managed_by, transport::text AS transport, srtp,
-                   enabled, ring, ring_delay_s, sip_username, admin_locked, mobile_e164",
+                   enabled, ring, ring_delay_s, sip_username, admin_locked, mobile_e164, driver_dial",
     )
     .bind(user_id)
     .bind(label)
@@ -241,6 +261,37 @@ pub async fn create_mobile_device(db: &PgPool, user_id: i32, label: &str, e164: 
     .bind(e164)
     .fetch_one(db)
     .await?)
+}
+
+/// Creates a driver device (type "driver", migration 0016): a direct number like other devices, the
+/// dial string of its channel driver, no usable SIP account (random placeholder key and ha1; not in
+/// the PJSIP views). The key is what the site may use in the driver's configuration.
+pub async fn create_driver_device(db: &PgPool, plan: &crate::numbers::NumberPlan, user_id: i32, label: &str, dial: &str) -> Result<DeviceRow> {
+    let mut tx = db.begin().await?;
+    sqlx::query_scalar::<_, i32>("SELECT id FROM users WHERE id = $1 AND deleted_at IS NULL FOR UPDATE")
+        .bind(user_id)
+        .fetch_one(&mut *tx)
+        .await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext('pbx.numbers.allocate'))").execute(&mut *tx).await?;
+    let number = crate::numbers::allocate(&mut *tx, plan, "device").await.map_err(|e| anyhow!("{e:?}"))?;
+    let user = hex::encode(rand::thread_rng().r#gen::<[u8; 6]>());
+    let placeholder = hex::encode(Md5::digest(random_string(32)));
+    let row: DeviceRow = sqlx::query_as(
+        "INSERT INTO devices (user_id, number, label, type, managed_by, sip_username, ha1, driver_dial)
+         VALUES ($1, $2, $3, 'driver'::device_type, 'admin'::managed_by, $4, $5, $6)
+         RETURNING id, number, label, type::text AS type, managed_by::text AS managed_by, transport::text AS transport, srtp,
+                   enabled, ring, ring_delay_s, sip_username, admin_locked, mobile_e164, driver_dial",
+    )
+    .bind(user_id)
+    .bind(number)
+    .bind(label)
+    .bind(&user)
+    .bind(placeholder)
+    .bind(dial)
+    .fetch_one(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(row)
 }
 
 /// New SIP password for a device (only its HA1 is stored). The caller shows it once and expires

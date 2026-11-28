@@ -153,7 +153,7 @@ pub struct Tracker {
 /// "PJSIP/abc-0000002a" → ("abc", ""), "IAX2/site124-1234" → ("", "IAX2/site124"), Local → ("", "")
 fn origin_of(chan: &str) -> (String, String) {
     if let Some(ep) = pjsip_endpoint(chan) {
-        return (ep.to_string(), String::new());
+        return (ep, String::new());
     }
     match chan.strip_prefix("IAX2/") {
         Some(rest) => (String::new(), format!("IAX2/{}", rest.rsplit_once('-').map(|(p, _)| p).unwrap_or(rest))),
@@ -165,10 +165,10 @@ fn get<'a>(m: &'a Msg, k: &str) -> &'a str {
     m.get(k).map(String::as_str).unwrap_or("")
 }
 
-/// "PJSIP/abc123-0000002a" → "abc123"
-fn pjsip_endpoint(chan: &str) -> Option<&str> {
-    let rest = chan.strip_prefix("PJSIP/")?;
-    Some(rest.rsplit_once('-').map(|(e, _)| e).unwrap_or(rest))
+/// Device key of a device channel: "PJSIP/abc123-0000002a" → "abc123", a driver device's channel
+/// ("SCCP/1000-0000001a") → its key (driverdev).
+fn pjsip_endpoint(chan: &str) -> Option<String> {
+    crate::driverdev::key_of_channel(chan)
 }
 
 fn party(m: &Msg) -> Party {
@@ -298,8 +298,8 @@ impl Tracker {
                 }
                 if let Some(ep) = pjsip_endpoint(dest) {
                     if let Some(t) = c.targets.iter_mut().rev().find(|t| t.state == State::Ringing) {
-                        if !t.rang.iter().any(|r| r == ep) {
-                            t.rang.push(ep.to_string());
+                        if !t.rang.iter().any(|r| *r == ep) {
+                            t.rang.push(ep);
                         }
                     }
                 }
@@ -318,7 +318,7 @@ impl Tracker {
                 if status != "ANSWER" {
                     return out;
                 }
-                let Some(ep) = pjsip_endpoint(get(m, "DestChannel")).map(String::from) else { return out };
+                let Some(ep) = pjsip_endpoint(get(m, "DestChannel")) else { return out };
                 let Some(c) = self.call_mut(m, now) else { return out };
                 // before the first target (click-to-call: the own device answers) nothing counts
                 if c.answered.is_some() || c.targets.is_empty() {
@@ -762,8 +762,8 @@ Event: Hangup\nUniqueid: 8.1\n";
 
     #[test]
     fn endpoints() {
-        assert_eq!(pjsip_endpoint("PJSIP/dev1010a-0000002a"), Some("dev1010a"));
-        assert_eq!(pjsip_endpoint("PJSIP/sip-6-0000002a"), Some("sip-6"));
+        assert_eq!(pjsip_endpoint("PJSIP/dev1010a-0000002a").as_deref(), Some("dev1010a"));
+        assert_eq!(pjsip_endpoint("PJSIP/sip-6-0000002a").as_deref(), Some("sip-6"));
         assert_eq!(pjsip_endpoint("Local/1010@group-member-00000001;2"), None);
     }
 }

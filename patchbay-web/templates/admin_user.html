@@ -29,7 +29,7 @@
     <tr><th>{{ c.t.s("No.") }}</th><th>{{ c.t.s("Label") }}</th><th>{{ c.t.s("Type") }}</th><th>{{ c.t.s("Managed") }}</th><th>{{ c.t.s("Transport") }}</th><th>{{ c.t.s("SIP user") }}</th><th>{{ c.t.s("Status") }}</th><th></th></tr>
     {% for d in devices %}
     <tr>
-      <td>{{ d.num() }}</td><td>{{ d.label }}</td><td>{% if d.is_mobile() %}{{ c.t.s("Mobile phone") }}{% else %}{{ d.type }}{% endif %}</td><td>{{ d.managed_by }}</td><td>{% if d.is_mobile() %}<span class="muted">–</span>{% else if d.type == "linphone" %}{{ d.transport }} · SRTP{% else %}
+      <td>{{ d.num() }}</td><td>{{ d.label }}</td><td>{% if d.is_mobile() %}{{ c.t.s("Mobile phone") }}{% else if d.is_driver() %}{{ c.t.s("Driver device") }}{% else %}{{ d.type }}{% endif %}</td><td>{{ d.managed_by }}</td><td>{% if d.is_mobile() %}<span class="muted">–</span>{% else if d.is_driver() %}<code>{{ d.driver_str() }}</code>{% else if d.type == "linphone" %}{{ d.transport }} · SRTP{% else %}
         <form class="inline row" method="post" action="/admin/users/{{ user.id }}/devices/{{ d.id }}">
           <input type="hidden" name="action" value="transport">
           {% let tsel_t = d.transport.as_str() %}{% let tsel_s = d.srtp.as_str() %}{% include "transport_select.html" %}
@@ -68,16 +68,19 @@
       <option value="linphone">Linphone</option>
       <option value="fixed">{{ c.t.s("SIP device with a fixed address (no registration)") }}</option>
       <option value="mobile">{{ c.t.s("Mobile phone (rings in parallel)") }}</option>
+      <option value="driver">{{ c.t.s("Driver device (other channel driver, e.g. SCCP)") }}</option>
     </select>
+    <input name="driver_dial" data-show-when="type=driver" placeholder="SCCP/1000" maxlength="81" aria-label="{{ c.t.s("Dial string") }}">
     <input name="contact" data-show-when="type=fixed" placeholder="sip:42@10.0.0.5:5070" maxlength="120" aria-label="{{ c.t.s("Fixed address") }}">
     <input name="mobile" data-show-when="type=mobile" placeholder="+49 176 …" maxlength="30" inputmode="tel" aria-label="{{ c.t.s("Mobile number") }}">
-    <span class="row" data-show-when="type!=mobile,linphone">{% let tsel_t = "tls" %}{% let tsel_s = "optional" %}{% include "transport_select.html" %}</span>
+    <span class="row" data-show-when="type!=mobile,linphone,driver">{% let tsel_t = "tls" %}{% let tsel_s = "optional" %}{% include "transport_select.html" %}</span>
     <button class="primary">{{ c.t.s("Create") }}</button>
   </form>
   <p class="muted">{{ c.t.s("SIP device: credentials are shown once and entered on the device (e.g. a DECT base). Linphone: QR code.") }}
   {{ c.t.s("Fixed address: for devices that only wait for calls, e.g. Home Assistant (VoIP integration); the PBX calls the address directly.") }}
   {{ c.t.s("UDP and TCP are only accepted from the allowed internal networks; TLS from all internal networks including VPN.") }}</p>
   <p class="muted">{{ c.t.s("Mobile phone: rings at the same time as the other devices (or after the ring delay), dialled out over the trunks within the person's dialling permissions.") }}
+  {{ c.t.s("Driver device: a phone behind another channel driver the site configures itself (e.g. SCCP for Cisco phones, config/asterisk). Patchbay dials it by the dial string and recognises its calls by the channel name, e.g. SCCP/1000 for the channels SCCP/1000-…; in the driver configuration its line sends calls to the context from-device.") }}
   <strong>{{ c.t.s("Make sure the mobile's own voicemail does not pick up before the PBX ring time ends (or switch it off): a call it answers counts as answered and does not reach the PBX voicemail.") }}</strong></p>
 </div>
 <div class="card">

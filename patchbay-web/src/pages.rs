@@ -642,6 +642,9 @@ pub struct AdminNewDevice {
     /// type "mobile": the mobile number
     #[serde(default)]
     mobile: String,
+    /// type "driver": dial string of another channel driver (SCCP/1000)
+    #[serde(default)]
+    driver_dial: String,
 }
 
 /// Admin creates a device: Linphone gets a QR code, everything else gets credentials (shown once).
@@ -657,6 +660,21 @@ pub async fn admin_device_create(
         let e164 = crate::selfservice::mobile_number(&app, id, &f.mobile).await?;
         let device = db::create_mobile_device(&app.db, id, &label, &e164, "admin").await?;
         db::audit(&app.db, &u.session.sub, "device.add", &format!("device-id:{}", device.id), serde_json::json!({"type": "mobile", "managed_by": "admin"})).await?;
+        return Ok(Redirect::to(&back).into_response());
+    }
+    if f.r#type == "driver" {
+        let dial = crate::driverdev::check_dial(&f.driver_dial).map_err(AppError::BadRequest)?;
+        let taken: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM devices WHERE driver_dial = $1 AND deleted_at IS NULL)")
+            .bind(&dial)
+            .fetch_one(&app.db)
+            .await
+            .map_err(anyhow::Error::from)?;
+        if taken {
+            return Err(AppError::BadRequest(format!("{dial} is already a device.")));
+        }
+        let device = db::create_driver_device(&app.db, &app.cfg.numbers, id, &label, &dial).await?;
+        crate::driverdev::refresh(&app.db).await;
+        db::audit(&app.db, &u.session.sub, "device.add", &format!("device:{}", device.num()), serde_json::json!({"type": "driver", "dial": dial, "managed_by": "admin"})).await?;
         return Ok(Redirect::to(&back).into_response());
     }
     // Linphone is provisioned by the PBX; anything else is a plain SIP device set up by hand
@@ -722,8 +740,8 @@ pub async fn admin_device_action(
         });
     }
     if f.action == "transport" {
-        if d.is_mobile() {
-            return Err(AppError::BadRequest("A mobile phone has no SIP transport.".into()));
+        if d.is_mobile() || d.is_driver() {
+            return Err(AppError::BadRequest("This device has no SIP transport.".into()));
         }
         let (tr, s) = db::transport_srtp(f.transport.as_deref().unwrap_or(""), f.srtp.as_deref().unwrap_or(""));
         let (tr, s) = if d.r#type == "linphone" { ("tls", "required") } else { (tr, s) };

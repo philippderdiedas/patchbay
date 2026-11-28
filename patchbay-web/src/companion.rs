@@ -114,10 +114,9 @@ impl Chan {
         }
     }
 
-    /// Device (SIP username) of a PJSIP device channel.
-    fn device(&self) -> Option<&str> {
-        let rest = self.name.strip_prefix("PJSIP/")?;
-        Some(rest.rsplit_once('-').map(|(e, _)| e).unwrap_or(rest))
+    /// Device key of a device channel (PJSIP endpoint or a driver device's channel, driverdev).
+    fn device(&self) -> Option<String> {
+        crate::driverdev::key_of_channel(&self.name)
     }
 
     /// Device of a delayed ringing leg "Local/<s>-<device>@ring-delay-…;1" (still waiting).
@@ -158,6 +157,8 @@ pub struct Dev {
     pub ext: i16,
     pub name: String,
     pub pickup: Vec<String>,
+    /// how to dial / pick up the device: PJSIP/<key> or a driver device's dial string
+    pub dial: String,
 }
 
 fn groups_of(pickup: &Option<String>) -> Vec<String> {
@@ -165,9 +166,9 @@ fn groups_of(pickup: &Option<String>) -> Vec<String> {
 }
 
 async fn devices(db: &sqlx::PgPool) -> anyhow::Result<HashMap<String, Dev>> {
-    let rows: Vec<(String, i32, i16, String, Option<String>)> =
-        sqlx::query_as("SELECT sip_username, user_id, extension, display_name, pickup_group FROM active_devices").fetch_all(db).await?;
-    Ok(rows.into_iter().map(|(s, u, e, n, p)| (s, Dev { user_id: u, ext: e, name: n, pickup: groups_of(&p) })).collect())
+    let rows: Vec<(String, i32, i16, String, Option<String>, String)> =
+        sqlx::query_as("SELECT sip_username, user_id, extension, display_name, pickup_group, dial FROM active_devices").fetch_all(db).await?;
+    Ok(rows.into_iter().map(|(s, u, e, n, p, dial)| (s, Dev { user_id: u, ext: e, name: n, pickup: groups_of(&p), dial })).collect())
 }
 
 // --- View model (pure, unit-tested) -------------------------------------------------------------
@@ -233,7 +234,7 @@ fn via_label(v: &Option<Via>, l: &Labels) -> Option<String> {
 pub fn my_calls(chans: &[Chan], devs: &HashMap<String, Dev>, me: &Me, via: &dyn Fn(&str) -> Option<Via>, l: &Labels, muted: &dyn Fn(&str) -> bool) -> Vec<CallView> {
     let mut by_call: Vec<(String, Vec<&Chan>)> = vec![];
     for c in chans {
-        let mine = c.device().and_then(|d| devs.get(d)).is_some_and(|d| d.user_id == me.user_id);
+        let mine = c.device().and_then(|d| devs.get(&d)).is_some_and(|d| d.user_id == me.user_id);
         if !mine {
             continue;
         }
@@ -281,13 +282,13 @@ pub fn my_calls(chans: &[Chan], devs: &HashMap<String, Dev>, me: &Me, via: &dyn 
 pub fn offers(chans: &[Chan], devs: &HashMap<String, Dev>, me: &Me, via: &dyn Fn(&str) -> Option<Via>) -> Vec<Offer> {
     let my_pickup: HashSet<&str> = devs.values().filter(|d| d.user_id == me.user_id).flat_map(|d| d.pickup.iter().map(String::as_str)).collect();
     let my_calls: HashSet<&str> =
-        chans.iter().filter(|c| c.device().and_then(|d| devs.get(d)).is_some_and(|d| d.user_id == me.user_id)).map(|c| c.linkedid.as_str()).collect();
+        chans.iter().filter(|c| c.device().and_then(|d| devs.get(&d)).is_some_and(|d| d.user_id == me.user_id)).map(|c| c.linkedid.as_str()).collect();
     let mut out: Vec<Offer> = vec![];
     for c in chans {
         if c.state != "Ringing" || !c.dialled() || my_calls.contains(c.linkedid.as_str()) {
             continue;
         }
-        let Some(d) = c.device().and_then(|d| devs.get(d)) else { continue };
+        let Some(d) = c.device().and_then(|d| devs.get(&d)) else { continue };
         if d.user_id == me.user_id || !d.pickup.iter().any(|g| my_pickup.contains(g.as_str())) {
             continue;
         }
@@ -493,7 +494,7 @@ pub async fn action(
         .chans
         .iter()
         .filter(|c| c.linkedid == id)
-        .filter(|c| c.device().or(c.delayed_device()).and_then(|d| s.devs.get(d)).is_some_and(|d| d.user_id == uid))
+        .filter(|c| c.device().or(c.delayed_device().map(String::from)).and_then(|d| s.devs.get(&d)).is_some_and(|d| d.user_id == uid))
         .collect();
     if mine.is_empty() {
         return Ok(fail("call ended"));
@@ -583,7 +584,7 @@ pub async fn pickup(State(app): State<AppState>, u: CurrentUser, Path(id): Path<
     };
     let my_pickup: HashSet<&String> = s.devs.values().filter(|d| d.user_id == uid).flat_map(|d| d.pickup.iter()).collect();
     let targets: Vec<String> =
-        s.devs.iter().filter(|(_, d)| d.ext == o.ext && d.pickup.iter().any(|g| my_pickup.contains(g))).map(|(sip, _)| format!("PJSIP/{sip}")).collect();
+        s.devs.iter().filter(|(_, d)| d.ext == o.ext && d.pickup.iter().any(|g| my_pickup.contains(g))).map(|(_, d)| format!("{}-", d.dial)).collect(); // "-": no prefix match on SCCP/100 vs SCCP/1000-…
     if targets.is_empty() {
         return Ok(fail("not allowed"));
     }
@@ -864,7 +865,7 @@ mod tests {
     }
 
     fn devs() -> HashMap<String, Dev> {
-        let d = |u, e, n: &str, p: &[&str]| Dev { user_id: u, ext: e, name: n.into(), pickup: p.iter().map(|s| s.to_string()).collect() };
+        let d = |u, e, n: &str, p: &[&str]| Dev { user_id: u, ext: e, name: n.into(), pickup: p.iter().map(|s| s.to_string()).collect(), dial: String::new() };
         [("me1", d(1, 1020, "Me", &["a"])), ("me2", d(1, 1020, "Me", &["a"])), ("tob", d(2, 1010, "Grace", &["a"])), ("ext", d(3, 1030, "Other", &["b"]))]
             .into_iter()
             .map(|(k, v)| (k.to_string(), v))

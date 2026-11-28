@@ -712,7 +712,7 @@ struct CallsPage {
 /// is the calling channel, incoming = a device was dialled (answered by any device or missed).
 pub async fn calls_of(db: &sqlx::PgPool, uid: i32, limit: i64) -> Result<Vec<CallRow>, AppError> {
     Ok(sqlx::query_as(
-        "WITH dev AS (SELECT 'PJSIP/' || sip_username AS ch FROM devices WHERE user_id = $1),
+        "WITH dev AS (SELECT CASE WHEN type::text = 'driver' THEN driver_dial ELSE 'PJSIP/' || sip_username END AS ch FROM devices WHERE user_id = $1),
          legs AS (
            SELECT c.linkedid, c.start, c.disposition, c.billsec, c.src, c.dst, c.clid,
                   CASE WHEN split_part(c.channel, '-', 1) IN (SELECT ch FROM dev) THEN 'out' ELSE 'in' END AS direction

@@ -410,7 +410,7 @@ pub async fn personal_save(State(app): State<AppState>, u: CurrentUser, MultiFor
     set_tracks(&app.db, id, Some(uid), &f.media).await?;
     sync_playlist(&app.db, id).await.map_err(|e| AppError::BadRequest(format!("Hold music could not be written: {e}")))?;
     // devices pick up the new moh_suggest from the endpoint view
-    let devices: Vec<String> = sqlx::query_scalar("SELECT sip_username FROM active_devices WHERE user_id = $1")
+    let devices: Vec<String> = sqlx::query_scalar("SELECT sip_username FROM active_devices WHERE user_id = $1 AND type::text <> 'driver'")
         .bind(uid)
         .fetch_all(&app.db)
         .await

@@ -207,8 +207,15 @@ fn parse_uptime(out: &str) -> Option<u64> {
 
 /// Hangs up all channels of an endpoint.
 pub async fn hangup_endpoint(endpoint: &str) -> Result<()> {
+    hangup_prefix(&format!("PJSIP/{endpoint}")).await
+}
+
+/// Hangs up all channels whose name is `prefix` + "-" + call id (a device's channels: PJSIP/<key>,
+/// or a driver device's dial string such as SCCP/1000).
+pub async fn hangup_prefix(prefix: &str) -> Result<()> {
     let mut c = Conn::open().await?;
-    let chan = format!("/^PJSIP\\/{endpoint}-/");
+    let esc: String = prefix.chars().map(|ch| if ch.is_ascii_alphanumeric() || ch == '_' { ch.to_string() } else { format!("\\{ch}") }).collect();
+    let chan = format!("/^{esc}-/");
     c.send(&[("Action", "Hangup"), ("Channel", &chan)]).await?;
     let _ = c.read_msg().await;
     c.close().await;

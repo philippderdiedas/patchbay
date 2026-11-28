@@ -140,7 +140,8 @@ type Cred = (i32, String, Option<i32>);
 /// Devices log in with their SIP username, app passwords with "dav<user id>" (stable, unlike the
 /// extension, which is part of the stored HA1).
 async fn credentials(app: &AppState, user: &str) -> Vec<Cred> {
-    let dev: Option<(i32, String)> = sqlx::query_as("SELECT user_id, ha1 FROM active_devices WHERE sip_username = $1")
+    let dev: Option<(i32, String)> = // not driver devices: their ha1 is a placeholder, they have no login
+        sqlx::query_as("SELECT user_id, ha1 FROM active_devices WHERE sip_username = $1 AND type::text <> 'driver'")
         .bind(user)
         .fetch_optional(&app.db)
         .await

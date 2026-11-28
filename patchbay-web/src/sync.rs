@@ -8,7 +8,7 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 
-use crate::{AppState, ami, db};
+use crate::{AppState, db};
 
 const INTERVAL: Duration = Duration::from_secs(600);
 
@@ -146,11 +146,9 @@ pub async fn run(app: &AppState) -> Result<Report> {
             report.revoked += 1;
             db::audit(&app.db, "system:keycloak-sync", "user.phone_revoked", &format!("user-id:{id}"), serde_json::json!({"sub": sub}))
                 .await?;
+            // expires the device and hangs up its calls (driver devices by their dial string)
             for d in db::devices_of(&app.db, id).await? {
-                let _ = ami::expire_device(&d.sip_username).await;
-                if let Err(e) = ami::hangup_endpoint(&d.sip_username).await {
-                    tracing::warn!("hangup {} failed: {e:#}", d.sip_username);
-                }
+                app.asterisk_kick(&d.sip_username).await;
             }
         } else if !was_allowed && allowed {
             report.granted += 1;

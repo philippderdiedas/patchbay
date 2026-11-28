@@ -208,13 +208,14 @@ pub struct CdrCall {
 
 fn endpoint(chan: &str) -> String {
     // "PJSIP/abc-0000002a" → "abc"; "IAX2/site124-12" → "IAX2/site124"; Local → ""
-    if let Some(rest) = chan.strip_prefix("PJSIP/") {
-        return rest.rsplit_once('-').map(|(e, _)| e).unwrap_or(rest).to_string();
+    if chan.starts_with("PJSIP/") {
+        return crate::driverdev::key_of_channel(chan).unwrap_or_default();
     }
     if let Some(rest) = chan.strip_prefix("IAX2/") {
         return format!("IAX2/{}", rest.rsplit_once('-').map(|(e, _)| e).unwrap_or(rest));
     }
-    String::new()
+    // a driver device's channel ("SCCP/1000-0000001a") → its key
+    crate::driverdev::key_of_channel(chan).unwrap_or_default()
 }
 
 /// Flow line reconstructed from the CDR (no recorded flow).

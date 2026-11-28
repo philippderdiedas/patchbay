@@ -315,8 +315,8 @@ impl Pbx for Bridge {
     async fn originate(&self, uid: i32, to: &str) -> Result<std::result::Result<(), String>> {
         // Without a registered device the call would silently go nowhere
         let devices: Vec<String> = sqlx::query_scalar("SELECT sip_username FROM active_devices WHERE user_id = $1 AND ring").bind(uid).fetch_all(&self.app.db).await?;
-        let contacts = crate::ami::contacts().await.unwrap_or_default();
-        if !devices.iter().any(|d| contacts.contains_key(d)) {
+        let reachable = crate::driverdev::reachable_keys().await;
+        if !devices.iter().any(|d| reachable.contains(d)) {
             return Ok(Err("none of your phones is registered".into()));
         }
         Ok(crate::calls::originate_for(&self.app, uid, to, None, &actor(uid)).await?.map_err(String::from))

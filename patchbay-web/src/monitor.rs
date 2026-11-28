@@ -122,7 +122,9 @@ async fn collect(app: &AppState) -> Status {
             }
             let devices: Vec<String> = sqlx::query_scalar("SELECT sip_username FROM active_devices").fetch_all(&app.db).await.unwrap_or_default();
             s.devices_total = devices.len() as i64;
-            s.devices_registered = devices.iter().filter(|d| contacts.contains_key(*d)).count() as i64;
+            let drivers = tokio::time::timeout(TIMEOUT, crate::driverdev::online_map()).await.unwrap_or_default();
+            s.devices_registered =
+                devices.iter().filter(|d| contacts.contains_key(*d) || drivers.get(*d).copied().unwrap_or(false)).count() as i64;
         }
         s.channels = tokio::time::timeout(TIMEOUT, ami::list("CoreShowChannels", "CoreShowChannel"))
             .await

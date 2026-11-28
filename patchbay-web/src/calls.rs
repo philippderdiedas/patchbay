@@ -20,9 +20,10 @@ fn reply(ok: bool, message: impl Into<String>) -> Json<Reply> {
 }
 
 /// Finds a device the user may operate (own device, or any device for admins).
+/// (how to dial it: PJSIP/<key> or a driver device's dial string, owner's extension)
 async fn device_for(app: &AppState, u: &CurrentUser, id: i32) -> Result<(String, i16), AppError> {
     let row: Option<(String, i16, i32)> = sqlx::query_as(
-        "SELECT a.sip_username, a.extension, a.user_id FROM active_devices a WHERE a.id = $1",
+        "SELECT a.dial, a.extension, a.user_id FROM active_devices a WHERE a.id = $1",
     )
     .bind(id)
     .fetch_optional(&app.db)
@@ -50,11 +51,11 @@ pub async fn ring_test(State(app): State<AppState>, u: CurrentUser, Path(id): Pa
         db::audit(&app.db, &u.session.sub, "device.ring_test", &format!("device-id:{id}"), serde_json::json!({"mobile": true})).await?;
         return Ok(reply(true, "ringing"));
     }
-    let (sip, ext) = device_for(&app, &u, id).await?;
-    if !ami::is_registered(&sip).await.unwrap_or(false) {
+    let (dial, ext) = device_for(&app, &u, id).await?;
+    if !crate::driverdev::online(&dial).await {
         return Ok(reply(false, "not registered"));
     }
-    ami::originate(&format!("PJSIP/{sip}"), "ring-test", "s", &format!("\"Ring test\" <{ext}>"), &[]).await?;
+    ami::originate(&dial, "ring-test", "s", &format!("\"Ring test\" <{ext}>"), &[]).await?;
     db::audit(&app.db, &u.session.sub, "device.ring_test", &format!("device-id:{id}"), serde_json::json!({})).await?;
     Ok(reply(true, "ringing"))
 }
@@ -67,7 +68,7 @@ pub struct ProvStatus {
 
 /// Polled by the QR code page: has Linphone fetched the configuration, has it registered?
 pub async fn prov_status(State(app): State<AppState>, u: CurrentUser, Path(id): Path<i32>) -> Result<Json<ProvStatus>, AppError> {
-    let (sip, _) = device_for(&app, &u, id).await?;
+    let (dial, _) = device_for(&app, &u, id).await?;
     let fetched: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM provisioning_tokens WHERE device_id = $1 AND kind = 'bootstrap'
                           AND used_at IS NOT NULL AND used_at > now() - interval '30 minutes')",
@@ -76,7 +77,7 @@ pub async fn prov_status(State(app): State<AppState>, u: CurrentUser, Path(id): 
     .fetch_one(&app.db)
     .await
     .map_err(anyhow::Error::from)?;
-    let registered = fetched && ami::is_registered(&sip).await.unwrap_or(false);
+    let registered = fetched && crate::driverdev::online(&dial).await;
     Ok(Json(ProvStatus { fetched, registered }))
 }
 
@@ -111,16 +112,16 @@ pub async fn originate_for(app: &AppState, uid: i32, to: &str, device: Option<i3
     // Ring the chosen device first, or all devices of the user
     let channel = match device {
         Some(id) => {
-            let sip: Option<String> = sqlx::query_scalar("SELECT sip_username FROM active_devices WHERE id = $1 AND user_id = $2")
+            let dial: Option<String> = sqlx::query_scalar("SELECT dial FROM active_devices WHERE id = $1 AND user_id = $2")
                 .bind(id)
                 .bind(uid)
                 .fetch_optional(&app.db)
                 .await?;
-            let Some(sip) = sip else { return Ok(Err("unknown device")) };
-            if !ami::is_registered(&sip).await.unwrap_or(false) {
+            let Some(dial) = dial else { return Ok(Err("unknown device")) };
+            if !crate::driverdev::online(&dial).await {
                 return Ok(Err("not registered"));
             }
-            format!("PJSIP/{sip}")
+            dial
         }
         None => format!("Local/{ext}@group-member"),
     };

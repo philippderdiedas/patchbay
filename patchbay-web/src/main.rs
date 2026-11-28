@@ -27,6 +27,7 @@ mod provision;
 mod script;
 mod secwatch;
 mod tts;
+mod driverdev;
 mod routetest;
 mod prov;
 mod selfservice;
@@ -87,13 +88,27 @@ impl AppState {
     /// through the views the device can no longer register and is unreachable anyway.
     pub async fn asterisk_kick(&self, sip_username: &str) {
         self.asterisk_refresh(sip_username).await;
-        if let Err(e) = ami::hangup_endpoint(sip_username).await {
+        // a driver device's channels are named by its dial string (SCCP/1000-…), not by the key
+        let driver: Option<String> = sqlx::query_scalar("SELECT driver_dial FROM devices WHERE sip_username = $1 AND type::text = 'driver'")
+            .bind(sip_username)
+            .fetch_optional(&self.db)
+            .await
+            .ok()
+            .flatten();
+        crate::driverdev::refresh(&self.db).await;
+        let r = match &driver {
+            Some(dial) => ami::hangup_prefix(dial).await,
+            None => ami::hangup_endpoint(sip_username).await,
+        };
+        if let Err(e) = r {
             tracing::warn!("AMI hangup for {sip_username} failed: {e:#}");
         }
     }
 
     /// Makes Asterisk re-read a device from the database (realtime cache).
     pub async fn asterisk_refresh(&self, sip_username: &str) {
+        // driver devices: the channel-name map of calltrack, call window and call flows
+        crate::driverdev::refresh(&self.db).await;
         if let Err(e) = ami::expire_device(sip_username).await {
             tracing::warn!("AMI cache expiry for {sip_username} failed: {e:#}");
         }
@@ -279,6 +294,7 @@ async fn main() -> Result<()> {
     // retention of call records and audit log, Asterisk log rotation
     housekeeping::spawn(state.clone());
     // webhooks: delivery loop and voicemail events from the event bus
+    driverdev::spawn(state.db.clone());
     webhooks::spawn(state.clone());
     webhooks::spawn_bus(state.clone());
     // external phone books (PBX_EXTERNAL_BOOKS): periodic CardDAV loads

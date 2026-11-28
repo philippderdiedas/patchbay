@@ -95,6 +95,15 @@ fn render(template: &str, data: &minijinja::Value) -> Result<String, String> {
     env.get_template("app").and_then(|t| t.render(data)).map_err(|e| e.to_string())
 }
 
+/// Does the rendered dialplan define the entry point s,1 (`exten => s,1,…`)?
+fn has_entry(rendered: &str) -> bool {
+    rendered.lines().any(|l| {
+        let Some((head, body)) = l.trim().split_once("=>") else { return false };
+        let f: Vec<&str> = body.splitn(3, ',').map(str::trim).collect();
+        head.trim().eq_ignore_ascii_case("exten") && f.len() == 3 && f[0] == "s" && f[1] == "1"
+    })
+}
+
 /// Contexts of the site's own Asterisk configuration (`$PBX_DIR/config/asterisk/extensions.d/*.conf`,
 /// written on the host by its operator, checked by `pbxctl asterisk-check`): custom apps may jump
 /// there, that is how an own context gets a number. Read on every check, the folder is small.
@@ -397,6 +406,10 @@ pub async fn app_save(State(app): State<AppState>, Admin(u): Admin, Path(id): Pa
     let data = template_data(&app).await?;
     let preview = match render(&a.template, &data) {
         Ok(r) => {
+            // calls enter at s,1 (sub-app: Goto(app-custom-<id>,s,1)); without it the app is dead
+            if !has_entry(&r) {
+                errors.push("The template needs the entry point `exten => s,1,…`: every call starts there.".to_string());
+            }
             if app.cfg.custom_dialplan_guard {
                 errors.extend(guard(&r, &site_contexts()));
             }
@@ -451,10 +464,11 @@ pub async fn app_save(State(app): State<AppState>, Admin(u): Admin, Path(id): Pa
         return Err(AppError::BadRequest(format!("Saved, but activation failed: {e:#}")));
     }
     if a.enabled {
-        let out = ami::command(&format!("dialplan show app-custom-{saved_id}")).await.unwrap_or_default();
-        if !out.contains(&format!("app-custom-{saved_id}")) || out.contains("There is no existence") {
+        // not only the context: the entry point s,1 must exist, or every call is refused
+        let out = ami::command(&format!("dialplan show s@app-custom-{saved_id}")).await.unwrap_or_default();
+        if !out.contains(&format!("app-custom-{saved_id}")) || out.contains("There is no existence") || !out.contains("'s' =>") {
             return Err(AppError::BadRequest(format!(
-                "Saved, but Asterisk did not load the context app-custom-{saved_id}. Check the dialplan syntax (e.g. \"exten => s,1,...\")."
+                "Saved, but Asterisk has no entry point s,1 in app-custom-{saved_id}. Check the dialplan syntax (first line \"exten => s,1,...\")."
             )));
         }
     }
@@ -516,6 +530,14 @@ mod tests {
         assert!(guard("exten => s,1,Goto(s,1)", &[]).is_empty());
         assert!(!guard("exten => s,1,Goto(app-custom-x,s,1)", &[]).is_empty());
         assert!(!guard("exten => s,1,Goto(sub-mailbox,s,1)", &[]).is_empty());
+    }
+
+    #[test]
+    fn entry_point_required() {
+        assert!(super::has_entry("exten => s,1,Goto(relay-in,s,1)"));
+        assert!(super::has_entry("  EXTEN=>s, 1 ,Answer()\n same => n,Hangup()"));
+        assert!(!super::has_entry("same => n,Goto(relay-in,s,1)"));
+        assert!(!super::has_entry("exten => 1,1,Answer()\nexten => s,2,NoOp()"));
     }
 
     #[test]

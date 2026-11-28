@@ -464,8 +464,8 @@ it.
   groups come from the database, call records, one shared `[general]` each).
 
 Reaching an own context: a custom app (Admin → Apps) with an internal number whose template is
-just `same => n,Goto(myapp,s,1)` (the guard of custom apps allows every context defined in
-`extensions.d`); it is then in the number plan, the phone book and selectable as a
+just `exten => s,1,Goto(myapp,s,1)` (calls enter a custom app at `s,1`; the guard of custom
+apps allows every context defined in `extensions.d`); it is then in the number plan, the phone book and selectable as a
 target (IVR key, call group, forwarding). Example for an application on the same host:
 
 ```

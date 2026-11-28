@@ -134,7 +134,6 @@ fn de_pairs() -> Vec<(&'static str, &'static str)> {
         ("how our users dial the peer, e.g. 78 → 781020", "so wählen unsere Nutzer die Gegenstelle, z. B. 78 → 781020"),
         ("Our login at the peer", "Unser Login bei der Gegenstelle"),
         ("the name the peer has given this PBX (its trunk name for us)", "der Name, den die Gegenstelle dieser Anlage gegeben hat (ihr Trunk-Name für uns)"),
-        ("The peer logs in here as", "Die Gegenstelle meldet sich hier an als"),
         ("Caller IDs go out as plain extensions; the peer puts its prefix for us in front.", "Rufnummern gehen als reine Nebenstellen raus; die Gegenstelle setzt ihr Präfix für uns davor."),
         ("SIP device with a fixed address (no registration)", "SIP-Gerät mit fester Adresse (ohne Anmeldung)"),
         ("Fixed address", "Feste Adresse"),

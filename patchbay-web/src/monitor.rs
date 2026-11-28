@@ -79,13 +79,13 @@ async fn collect(app: &AppState) -> Status {
         let iax_reg = tokio::time::timeout(TIMEOUT, ami::iax_registry()).await.ok().and_then(|r| r.ok()).unwrap_or_default();
         let contacts = tokio::time::timeout(TIMEOUT, ami::contacts()).await.ok().and_then(|r| r.ok()).unwrap_or_default();
         if s.db_ok {
-            let trunks: Vec<(String, String, String, bool, String, Option<String>)> = sqlx::query_as(
-                "SELECT name, kind::text, asterisk_ref, enabled, iax_mode, iax_username FROM trunks WHERE deleted_at IS NULL ORDER BY name",
+            let trunks: Vec<(String, String, String, bool, String, Option<String>, Option<String>, Option<i32>)> = sqlx::query_as(
+                "SELECT name, kind::text, asterisk_ref, enabled, iax_mode, iax_username, host, port FROM trunks WHERE deleted_at IS NULL ORDER BY name",
             )
             .fetch_all(&app.db)
             .await
             .unwrap_or_default();
-            for (name, kind, r, enabled, iax_mode, iax_login) in trunks {
+            for (name, kind, r, enabled, iax_mode, iax_login, host, port) in trunks {
                 let (up, text) = match kind.as_str() {
                     _ if !enabled => (None, "disabled".into()),
                     "sip_register" => {
@@ -94,7 +94,11 @@ async fn collect(app: &AppState) -> Status {
                     }
                     // we register at the peer: the registration must stand and the peer answer
                     "iax2" if iax_mode == "register" => {
-                        let reg = iax_login.as_ref().and_then(|l| iax_reg.get(l)).cloned().unwrap_or_else(|| "no registration".into());
+                        let reg = match (&iax_login, &host) {
+                            (Some(l), Some(h)) => ami::iax_reg_state(&iax_reg, l, h, port.unwrap_or(4569)).cloned(),
+                            _ => None,
+                        }
+                        .unwrap_or_else(|| "no registration".into());
                         let st = peers.get(&r).cloned().unwrap_or_else(|| "not loaded".into());
                         (Some(reg == "Registered" && st.starts_with("OK")), format!("{reg} · {st}"))
                     }

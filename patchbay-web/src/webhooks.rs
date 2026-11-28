@@ -500,7 +500,10 @@ async fn call_payload(app: &AppState, f: &crate::calltrack::Flow) -> Result<serd
                 .flatten()
         }
     };
-    let trunks: HashMap<String, String> = sqlx::query_as::<_, (String, String)>("SELECT asterisk_ref, name FROM trunks").fetch_all(&app.db).await?.into_iter().collect();
+    let trunks: HashMap<String, String> = sqlx::query_as::<_, (String, String)>(
+        // a reused name: the live trunk wins (collected last)
+        "SELECT asterisk_ref, name FROM trunks ORDER BY deleted_at IS NULL, id",
+    ).fetch_all(&app.db).await?.into_iter().collect();
     let trunk_of = |ep: &str| trunks.get(ep.strip_prefix("IAX2/").unwrap_or(ep)).cloned();
     // click-to-call starts on a Local channel: the person's own device is the first device leg
     let origin_dev = match dev(&f.origin.ep).await {

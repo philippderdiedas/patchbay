@@ -16,3 +16,6 @@ ALTER TABLE trunk_inbound_rules
 -- peer puts its prefix for us in front (Patchbay's default).
 ALTER TABLE outbound_routes
     ADD COLUMN cid_prefix text NOT NULL DEFAULT '' CHECK (cid_prefix ~ '^[0-9]{0,8}$');
+
+-- One live trunk per Asterisk name (now that IAX trunks can choose it, "Login of the peer here").
+CREATE UNIQUE INDEX trunks_asterisk_ref_live ON trunks (asterisk_ref) WHERE deleted_at IS NULL;

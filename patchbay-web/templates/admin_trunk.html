@@ -43,7 +43,7 @@
       <span class="muted">{{ c.t.s("how our users dial the peer, e.g. 78 → 781020") }}</span></td></tr>
     <tr><th>{{ c.t.s("Our login at the peer") }}</th><td><input name="iax_username" value="{{ t.iax_user_str() }}" required pattern="[A-Za-z0-9_\-]{1,40}" maxlength="40" class="short">
       <span class="muted">{{ c.t.s("the name the peer has given this PBX (its trunk name for us)") }}</span></td></tr>
-    <tr><th>{{ c.t.s("Login of the peer here") }}</th><td><input name="peer_login" value="{{ t.asterisk_ref }}" pattern="[A-Za-z0-9_\-]{1,40}" maxlength="40" class="short" placeholder="site&lt;{{ c.t.s("prefix") }}&gt;">
+    <tr><th>{{ c.t.s("Login of the peer here") }}</th><td><input name="peer_login" value="{{ t.peer_login_str() }}" pattern="[A-Za-z0-9_\-]{1,40}" maxlength="40" class="short" placeholder="site&lt;{{ c.t.s("prefix") }}&gt;">
       <span class="muted">{{ c.t.s("the name the peer logs in with here (our trunk name for it); empty: site + prefix. Set it when an existing peer already uses another name.") }}</span></td></tr>
     <tr><th>{{ c.t.s("Address of the peer") }}</th><td><select name="iax_mode">
         <option value="static" {% if t.iax_mode == "static" %}selected{% endif %}>{{ c.t.s("fixed (both sides have a fixed address)") }}</option>

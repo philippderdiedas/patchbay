@@ -327,14 +327,23 @@ pub async fn outbound_registrations() -> Result<std::collections::HashMap<String
         .collect())
 }
 
-/// IAX2 registrations we send (register => …): our login at the peer -> State ("Registered",
+/// IAX2 registrations we send (register => …): "login@host:port" -> State ("Registered",
 /// "Rejected", "Unregistered", "Request Sent", "Auth. Sent", "Timeout", "No Authentication").
-pub async fn iax_registry() -> Result<std::collections::HashMap<String, String>> {
+/// Host is the resolved address; see `iax_reg_state` for the lookup by trunk.
+pub async fn iax_registry() -> Result<Vec<(String, String, String)>> {
     Ok(list("IAXregistry", "RegistryEntry")
         .await?
         .into_iter()
-        .filter_map(|mut m| Some((m.remove("Username")?, m.remove("State").unwrap_or_default())))
+        .filter_map(|mut m| Some((m.remove("Username")?, m.remove("Host").unwrap_or_default(), m.remove("State").unwrap_or_default())))
         .collect())
+}
+
+/// State of the registration of `login` at `host`:`port` (host as configured: an IP address or a name
+/// Asterisk resolved; with a name, the login alone decides, unless it is ambiguous).
+pub fn iax_reg_state<'a>(reg: &'a [(String, String, String)], login: &str, host: &str, port: i32) -> Option<&'a String> {
+    let mine: Vec<&(String, String, String)> = reg.iter().filter(|(u, _, _)| u == login).collect();
+    let exact = format!("{host}:{port}");
+    mine.iter().find(|(_, h, _)| *h == exact).or(if mine.len() == 1 { mine.first() } else { None }).map(|(_, _, s)| s)
 }
 
 /// IAX2 peers: name -> Status ("OK (12 ms)", "UNREACHABLE", "Unmonitored", ...).

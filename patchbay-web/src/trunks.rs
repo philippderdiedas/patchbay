@@ -126,6 +126,19 @@ impl TrunkRow {
     fn max_str(&self) -> String {
         self.max_channels.map(|m| m.to_string()).unwrap_or_default()
     }
+    /// "Login of the peer here" in the form: empty while it is the default site<prefix>, so the name
+    /// follows a change of the prefix
+    fn peer_login_str(&self) -> String {
+        if self.site_prefix.as_ref().is_some_and(|p| self.asterisk_ref == format!("site{p}")) {
+            String::new()
+        } else {
+            self.asterisk_ref.clone()
+        }
+    }
+    /// state of our IAX registration at this peer (AMI IAXregistry)
+    fn reg_state<'a>(&self, reg: &'a [(String, String, String)]) -> Option<&'a String> {
+        ami::iax_reg_state(reg, self.iax_username.as_deref()?, self.host.as_deref()?, self.port.unwrap_or(4569))
+    }
     /// registers somewhere (SIP registration or an IAX peer we register at)
     fn registers(&self) -> bool {
         self.kind == "sip_register" || (self.kind == "iax2" && self.iax_mode == "register")
@@ -395,7 +408,7 @@ pub async fn trunks(State(app): State<AppState>, Admin(a): Admin) -> Result<Resp
         .into_iter()
         .map(|t| {
             let status = if t.kind == "iax2" && t.enabled {
-                iax_label(&t.iax_mode, st.get(&t.asterisk_ref), t.iax_username.as_ref().and_then(|u| reg.get(u)))
+                iax_label(&t.iax_mode, st.get(&t.asterisk_ref), t.reg_state(&reg))
             } else {
                 st.get(&t.asterisk_ref).cloned().unwrap_or_else(|| "–".into())
             };
@@ -782,10 +795,14 @@ pub async fn trunk_save(State(app): State<AppState>, Admin(a): Admin, Path(id): 
     };
     // a peer that registers here has no fixed address
     let host = f.host.trim().to_string();
-    let host: Option<String> = if mode == "dynamic" && host.is_empty() {
-        None
+    let host: Option<String> = if mode == "dynamic" {
+        // the hidden field may still hold an old value: kept, but not used
+        Some(host).filter(|h| !h.is_empty() && h.len() <= 100 && h.chars().all(|c| c.is_ascii_alphanumeric() || ".-:".contains(c)))
     } else if host.is_empty() || host.len() > 100 || !host.chars().all(|c| c.is_ascii_alphanumeric() || ".-:".contains(c)) {
         return Err(AppError::BadRequest("Host: IP address or DNS name.".into()));
+    } else if mode == "register" && host.contains(':') {
+        // register => login:secret@host:port cannot take an IPv6 address (and the port has its own field)
+        return Err(AppError::BadRequest("Host: an IPv4 address or a DNS name when we register at the peer (no IPv6, the port has its own field).".into()));
     } else {
         Some(host)
     };
@@ -801,8 +818,10 @@ pub async fn trunk_save(State(app): State<AppState>, Admin(a): Admin, Path(id): 
     let secret_enc = match f.secret.trim() {
         "" if is_new => return Err(AppError::BadRequest("A shared secret is required (same on both sides).".into())),
         "" => None,
-        s if s.len() < 16 || s.contains(char::is_whitespace) || s.contains(';') => {
-            return Err(AppError::BadRequest("Secret: at least 16 characters, no spaces or semicolons.".into()));
+        // also goes into "register => login:secret@host" (cut at @ and :; [ means an RSA key name;
+        // the registry keeps 79 characters)
+        s if s.len() < 16 || s.len() > 64 || s.chars().any(|c| c.is_whitespace() || ";@:[\"".contains(c)) => {
+            return Err(AppError::BadRequest("Secret: 16–64 characters, no spaces and none of ; @ : [ \".".into()));
         }
         s => Some(crypto::encrypt(&key, s).map_err(AppError::Internal)?),
     };
@@ -815,6 +834,9 @@ pub async fn trunk_save(State(app): State<AppState>, Admin(a): Admin, Path(id): 
         _ => return Err(AppError::BadRequest("Login of the peer here: 1–40 letters, digits, _ or -.".into())),
     };
     // one section name per trunk (SIP trunks are named sip-<n>)
+    if asterisk_ref.eq_ignore_ascii_case("general") {
+        return Err(AppError::BadRequest("Login of the peer here: general is the settings section of iax.conf.".into()));
+    }
     if asterisk_ref.starts_with("sip-") {
         return Err(AppError::BadRequest("Login of the peer here: names sip-… belong to SIP trunks.".into()));
     }
@@ -1140,16 +1162,15 @@ pub async fn trunk_register(State(app): State<AppState>, Admin(a): Admin, Path(i
 }
 
 /// IAX registrations cannot be renewed one by one: "iax2 reload" re-sends all of them (calls and the
-/// other peers are not affected). Reports the state of this trunk's registration after it changed,
-/// or after 2 s.
+/// other peers are not affected). Reports the state of this trunk's registration once it is final
+/// (after at least 2 s), at most after 5 s.
 async fn iax_register_now(app: &AppState, a: &crate::auth::CurrentUser, t: &TrunkRow) -> Result<Response, AppError> {
-    let login = t.iax_username.clone().unwrap_or_default();
     ami::command("iax2 reload").await.map_err(AppError::Internal)?;
     db::audit(&app.db, &a.session.sub, "trunk.register", &format!("trunk:{}", t.asterisk_ref), serde_json::json!({})).await?;
     let mut state = String::new();
     for i in 1..=10 {
         tokio::time::sleep(Duration::from_millis(500)).await;
-        state = ami::iax_registry().await.map_err(AppError::Internal)?.get(&login).cloned().unwrap_or_default();
+        state = t.reg_state(&ami::iax_registry().await.map_err(AppError::Internal)?).cloned().unwrap_or_default();
         if (state == "Registered" || state == "Rejected" || state == "No Authentication") && i >= 4 {
             break;
         }
@@ -1188,7 +1209,7 @@ pub async fn trunk_test(State(app): State<AppState>, Admin(_): Admin, Path(id): 
     }
     let peers = ami::iax_peers().await.map_err(AppError::Internal)?;
     let reg = ami::iax_registry().await.map_err(AppError::Internal)?;
-    let r = t.iax_username.as_ref().and_then(|u| reg.get(u));
+    let r = t.reg_state(&reg);
     let status = format!("Status: {}", iax_label(&t.iax_mode, peers.get(&t.asterisk_ref), r));
     let ok = peers.get(&t.asterisk_ref).is_some_and(|p| p.starts_with("OK")) && (t.iax_mode != "register" || r.is_some_and(|s| s == "Registered"));
     Ok(axum::Json(serde_json::json!({"ok": ok, "message": status})).into_response())

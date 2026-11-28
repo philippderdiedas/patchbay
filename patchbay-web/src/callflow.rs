@@ -57,7 +57,7 @@ impl Names {
         )
         .fetch_all(db)
         .await?;
-        let trunks: Vec<(String, String)> = sqlx::query_as("SELECT asterisk_ref, name FROM trunks").fetch_all(db).await?;
+        let trunks: Vec<(String, String)> = sqlx::query_as("SELECT asterisk_ref, name FROM trunks ORDER BY deleted_at IS NULL, id").fetch_all(db).await?;
         let numbers: Vec<(String, String)> = sqlx::query_as(
             "SELECT n.number::text, COALESCE(
                 CASE n.kind

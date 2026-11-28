@@ -43,7 +43,12 @@
       <span class="muted">{{ c.t.s("how our users dial the peer, e.g. 78 → 781020") }}</span></td></tr>
     <tr><th>{{ c.t.s("Our login at the peer") }}</th><td><input name="iax_username" value="{{ t.iax_user_str() }}" required pattern="[A-Za-z0-9_\-]{1,40}" maxlength="40" class="short">
       <span class="muted">{{ c.t.s("the name the peer has given this PBX (its trunk name for us)") }}</span></td></tr>
-    <tr><th>{{ c.t.s("Host") }}</th><td class="row"><input name="host" value="{{ t.host_str() }}" required placeholder="10.206.8.2"> :
+    <tr><th>{{ c.t.s("Address of the peer") }}</th><td><select name="iax_mode">
+        <option value="static" {% if t.iax_mode == "static" %}selected{% endif %}>{{ c.t.s("fixed (both sides have a fixed address)") }}</option>
+        <option value="register" {% if t.iax_mode == "register" %}selected{% endif %}>{{ c.t.s("we register at the peer (our address changes)") }}</option>
+        <option value="dynamic" {% if t.iax_mode == "dynamic" %}selected{% endif %}>{{ c.t.s("the peer registers here (its address changes)") }}</option>
+      </select></td></tr>
+    <tr data-show-when="iax_mode!=dynamic"><th>{{ c.t.s("Host") }}</th><td class="row"><input name="host" value="{{ t.host_str() }}" placeholder="10.206.8.2"> :
       <input name="port" type="number" value="{{ t.port.unwrap_or(4569) }}" class="short"></td></tr>
     <tr><th>{{ c.t.s("Shared secret") }}</th><td><input name="secret" type="password" autocomplete="new-password" minlength="16"
         placeholder="{% if t.has_secret %}{{ c.t.s("set – leave empty to keep") }}{% else %}{{ c.t.s("at least 16 characters, same on both sides") }}{% endif %}">
@@ -67,7 +72,7 @@
   </table>
   <p class="row"><button class="primary">{{ c.t.s("Save") }}</button>
     {% if !is_new %}<button type="button" data-trunktest="{{ t.id }}">{{ c.t.s("Test connection") }}</button>{% endif %}
-    {% if !is_new && t.kind == "sip_register" && t.enabled %}<button type="button" data-trunkregister="{{ t.id }}" data-confirm-text="{{ c.t.s("Register again now? Incoming calls on this trunk can fail for a moment.") }}" title="{{ c.t.s("Registers this trunk with the provider again right away instead of waiting for the next retry") }}">{{ c.t.s("Register now") }}</button>{% endif %}
+    {% if !is_new && t.registers() && t.enabled %}<button type="button" data-trunkregister="{{ t.id }}" data-confirm-text="{{ c.t.s("Register again now? Incoming calls on this trunk can fail for a moment.") }}" title="{{ c.t.s("Registers this trunk with the provider again right away instead of waiting for the next retry") }}">{{ c.t.s("Register now") }}</button>{% endif %}
     <a href="/admin/trunks">{{ c.t.s("Cancel") }}</a></p>
 </form>
 {% if !is_new %}

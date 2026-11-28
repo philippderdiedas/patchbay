@@ -1158,6 +1158,10 @@ fn de_pairs() -> Vec<(&'static str, &'static str)> {
             "Es klingeln die Geräte der Mitglieder, bei denen „Klingeln“ an ist. Mitglieder mit DND oder ohne Gerät werden übersprungen. Eigene Umleitungen gelten bei Gruppenanrufen nicht.",
         ),
         ("Add member", "Mitglied hinzufügen"),
+        ("Address of the peer", "Adresse der Gegenstelle"),
+        ("fixed (both sides have a fixed address)", "fest (beide Seiten haben eine feste Adresse)"),
+        ("we register at the peer (our address changes)", "wir melden uns an (unsere Adresse wechselt)"),
+        ("the peer registers here (its address changes)", "Gegenstelle meldet sich an (ihre Adresse wechselt)"),
         ("Register now", "Jetzt registrieren"),
         (
             "Register again now? Incoming calls on this trunk can fail for a moment.",

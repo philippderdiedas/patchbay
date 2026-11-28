@@ -219,7 +219,13 @@ Variables: [`deploy/pbx.env.example`](../deploy/pbx.env.example).
 Other sites are dialled as their IAX prefix + 4-digit number. The prefix belongs to the trunk (how our
 users reach that peer); a site has no prefix of its own, and caller IDs go to the peer as plain
 extensions (the peer puts its prefix for us in front). Each IAX trunk also names "our login at the
-peer", the name the peer has given this PBX. The dial rules are not tied to the
+peer", the name the peer has given this PBX. **Address of the peer** per IAX trunk: *fixed* (both
+sides have a fixed address; IP access list), *we register at the peer* (our address changes, e.g.
+behind a dynamic IP: `register => <our login>:<secret>@<host>` keeps the peer informed, renewed
+every minute and retried without end) or *the peer registers here* (its address changes:
+`host = dynamic`, no IP list, only login `site<prefix>` and the shared secret protect it, so the IAX
+port must be reachable for it). Status and "Register now" on the trunk page, `PBX Trunk` in the
+monitoring (CRIT while the registration does not stand or the peer has not registered). The dial rules are not tied to the
 number plan; Admin → Permissions & routes has a tester that shows which way a number would take.
 Phones are expected to send the complete number (no digit-by-digit dialling).
 
@@ -612,7 +618,7 @@ values for Prometheus. Both are only answered for `PBX_MONITOR_NETS`.
 |---|---|---|
 | `PBX Database` | CRIT when PostgreSQL does not answer | `pbx_up{component="database"}` |
 | `PBX Asterisk` | CRIT when the Asterisk Manager does not answer; uptime as metric | `pbx_up{component="asterisk"}`, `pbx_asterisk_uptime_seconds` |
-| `PBX Trunk <name>` (each enabled trunk) | CRIT when a registration trunk is not registered or an IAX peer is unreachable; IP trunks only when Asterisk qualifies them | `pbx_trunk_up{trunk,kind}` |
+| `PBX Trunk <name>` (each enabled trunk) | CRIT when a registration trunk is not registered, an IAX peer is unreachable, our IAX registration does not stand or a registering IAX peer has not registered; IP trunks only when Asterisk qualifies them | `pbx_trunk_up{trunk,kind}` |
 | `PBX Certificate` | WARN below 21 days, CRIT below 7 (`PBX_ASTERISK_CERT`, else the web certificate) | `pbx_certificate_days_left` |
 | `PBX Devices` | always OK, registered/total as metrics | `pbx_devices_registered`, `pbx_devices_total` |
 | `PBX Calls` | always OK, active channels as metric | `pbx_active_channels` |

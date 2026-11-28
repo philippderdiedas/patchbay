@@ -327,6 +327,16 @@ pub async fn outbound_registrations() -> Result<std::collections::HashMap<String
         .collect())
 }
 
+/// IAX2 registrations we send (register => …): our login at the peer -> State ("Registered",
+/// "Rejected", "Unregistered", "Request Sent", "Auth. Sent", "Timeout", "No Authentication").
+pub async fn iax_registry() -> Result<std::collections::HashMap<String, String>> {
+    Ok(list("IAXregistry", "RegistryEntry")
+        .await?
+        .into_iter()
+        .filter_map(|mut m| Some((m.remove("Username")?, m.remove("State").unwrap_or_default())))
+        .collect())
+}
+
 /// IAX2 peers: name -> Status ("OK (12 ms)", "UNREACHABLE", "Unmonitored", ...).
 pub async fn iax_peers() -> Result<std::collections::HashMap<String, String>> {
     Ok(list("IAXpeerlist", "PeerEntry")

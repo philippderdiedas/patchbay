@@ -442,6 +442,12 @@ The site loads and configures the driver itself (`config/asterisk`: e.g. `module
 names its channels; no `-` in the dial string. Not usable: PJSIP, SIP, IAX2, Local and the other
 drivers whose channels belong to trunks or to the PBX itself. Online state: Asterisk's device state
 of the dial string. Message waiting: set the driver's mailbox to `<extension>@pbx`.
+**Digit-by-digit dialling:** drivers like chan_sccp send the number one digit at a time and dial as
+soon as it matches and no further digit comes within their inter-digit timeout. Patchbay has numbers
+of 2, 3, 4 and 5+ digits (emergency and service numbers, internal numbers, other sites), so a pause
+after `252` dials 252 instead of 2525. Set the driver's timeout generously (chan_sccp:
+`digittimeout` in `sccp.conf`) and tell users to finish with `#` / the "Dial" softkey, or to dial
+on-hook and then lift the handset (the number is then sent at once).
 
 
 

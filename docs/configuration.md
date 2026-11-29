@@ -351,7 +351,9 @@ Trunks (SIP providers, IAX connections to other sites) are managed in the web in
 (Admin → Trunks), not in configuration files. Inbound mode per SIP trunk: **DID** (called number →
 `dids` → time profile → target) or **passthrough** (called number → trunk inbound rules, like IAX:
 internal with allowed kinds, fixed target, transit outbound, reject; a new passthrough trunk gets one
-rule "internal, persons and groups"). In both modes the admin blocklist (Admin → Blocklist) is
+rule "internal, persons and groups"). A call to the account's name instead of a number (e.g. a
+Fritzbox calls `sip:<username>@…`, the registered contact) takes the number from the To header if
+there is one, otherwise the trunk's own number (its first DID). In both modes the admin blocklist (Admin → Blocklist) is
 checked first and answers busy; IAX connections are not checked. Codecs per SIP trunk: G.722, A-law, µ-law, Opus. A target
 (DID, inbound rule, forward) can be any app directly (target kind "App").
 

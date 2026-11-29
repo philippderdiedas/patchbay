@@ -191,7 +191,7 @@ gives the trunks one call tries and the caller ID for each (func_odbc `ROUTE` en
 
 | Trunk mode | Flow |
 |---|---|
-| SIP, **DID** | admin blocklist → busy. Called number (request URI/To) → E.164 → `dids`; unknown → the trunk's own number. Time profile (`PBX_TIMEZONE`): holiday/closing day → holiday target (else closed), otherwise open or closed target. `PBX_DID` stays on the channel for call tracking, voicemail and the `X-PBX-DID` header. |
+| SIP, **DID** | admin blocklist → busy. Called number (request URI; a name such as the account's username: the number in the To header) → E.164 → `dids`; unknown → the trunk's own number. Time profile (`PBX_TIMEZONE`): holiday/closing day → holiday target (else closed), otherwise open or closed target. `PBX_DID` stays on the channel for call tracking, voicemail and the `X-PBX-DID` header. |
 | SIP, **passthrough** | for accounts where every extension arrives on one trunk: admin blocklist → busy, then the called number (leading zeros stripped) goes through the trunk inbound rules like IAX2 |
 | IAX2 | loop check (below), then trunk inbound rules; no admin blocklist (callers are extensions of other sites) |
 

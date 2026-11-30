@@ -25,17 +25,23 @@
     <tr><th>{{ c.t.s("Caller name prefix") }}</th><td><input name="prefix" value="{{ a.cfg("prefix") }}" maxlength="8" class="short"> <span class="muted">{{ c.t.s("optional, shown before the caller on the members' phones") }}</span></td></tr>
     {% endif %}
     {% if a.kind == "gateway" %}
-    <tr><th>PIN</th><td><input name="pin" value="{{ a.cfg("pin") }}" pattern="[0-9]{3,8}" inputmode="numeric" class="short" required> <span class="muted">{{ c.t.s("3–8 digits, asked first") }}</span></td></tr>
-    <tr><th>{{ c.t.s("Prefix") }}</th><td><input name="target" value="{{ a.cfg("target") }}" pattern="[0-9]{1,8}" inputmode="numeric" class="short" required> <span class="muted">{{ c.t.s("put before the number the caller enters, e.g. 78 for a site; the dial rule for it decides the trunk") }}</span></td></tr>
+    <tr><th>PIN</th><td><input name="pin" value="{{ a.cfg("pin") }}" pattern="[0-9]{3,12}" inputmode="numeric" class="short"> <span class="muted">{{ c.t.s("3–12 digits, asked first") }}</span>
+      {% if a.cfg("pin").is_empty() %}<p class="warn">{{ c.t.s("Without a PIN every caller who reaches this app can call on – at the site's cost, limited only by the permissions below.") }}</p>{% endif %}</td></tr>
+    <tr><th>{{ c.t.s("Prefix") }}</th><td><input name="target" value="{{ a.cfg("target") }}" pattern="[0-9]{1,8}" inputmode="numeric" class="short"> <span class="muted">{{ c.t.s("optional: put before the number the caller enters, e.g. 78 for a site; the dial rule for it decides the trunk. Empty: the caller dials any number with the app's own permissions below") }}</span></td></tr>
+    <tr><th>{{ c.t.s("Internal numbers") }}</th><td>
+      {% for k in ["person", "group", "ivr", "app"] %}<label style="display:block"><input type="checkbox" name="kinds" value="{{ k }}" {% if self.has_kind(k) %}checked{% endif %}> {{ c.t.s(k) }}</label>{% endfor %}
+      <span class="muted">{{ c.t.s("without prefix: 4-digit numbers the caller may reach") }}</span></td></tr>
     {% endif %}
     {% if a.kind == "audiosocket" %}
     <tr><th>{{ c.t.s("Service address") }}</th><td><input name="target" value="{{ a.cfg("target") }}" placeholder="10.0.0.5:9093" required> <span class="muted">{{ c.t.s("IPv4:port of the AudioSocket service; calls to the app and calls through the API go there") }}</span></td></tr>
     <tr><th>{{ c.t.s("Audio") }}</th><td><select name="codec"><option value="slin16" {% if a.cfg("codec") != "slin" %}selected{% endif %}>slin16 (16 kHz)</option><option value="slin" {% if a.cfg("codec") == "slin" %}selected{% endif %}>slin (8 kHz)</option></select></td></tr>
     <tr><th>PIN</th><td><input name="pin" value="{{ a.cfg("pin") }}" pattern="[0-9]{4,12}" inputmode="numeric" class="short"> <span class="muted">{{ c.t.s("optional, 4–12 digits; asked before callers are connected") }}</span></td></tr>
     <tr><th>{{ c.t.s("Persons to call") }}</th><td><input name="targets" value="{{ a.cfg("targets") }}" placeholder="1000, 1001"> <span class="muted">{{ c.t.s("extensions the API may call; empty: every person") }}</span></td></tr>
+    {% endif %}
+    {% if a.kind == "audiosocket" || a.kind == "gateway" %}
     <tr><th>{{ c.t.s("Outbound calls") }}</th><td>
       {% for (key, cname) in classes %}<label style="display:block"><input type="checkbox" name="classes" value="{{ key }}" {% if self.has_class(key) %}checked{% endif %}> {{ cname }} <code class="muted">{{ key }}</code></label>{% endfor %}
-      <span class="muted">{{ c.t.s("numbers the API may call besides persons, through the dial rules like a person with these classes; none: persons only. Never emergency numbers") }}</span></td></tr>
+      <span class="muted">{% if a.kind == "gateway" %}{{ c.t.s("without prefix: external numbers the caller may dial, through the dial rules like a person with these classes; none: internal numbers only. Never emergency numbers") }}{% else %}{{ c.t.s("numbers the API may call besides persons, through the dial rules like a person with these classes; none: persons only. Never emergency numbers") }}{% endif %}</span></td></tr>
     <tr><th>{{ c.t.s("Caller ID") }}</th><td><select name="outbound_did_id">
       <option value="">{{ c.t.s("Route default") }}</option>
       {% for (did_id, e164, label) in dids %}<option value="{{ did_id }}" {% if self.did_selected(did_id) %}selected{% endif %}>{{ e164 }} {{ label }}</option>{% endfor %}

@@ -61,7 +61,7 @@ pub fn kind_help(kind: &str) -> &'static str {
         "clock" => "Announces the time every 10 seconds",
         "group" => "Rings the members' phones at the same time",
         "script" => "Runs a script that reads something out (e.g. fetched from the web)",
-        "gateway" => "Asks for a PIN and a number, then dials it with a fixed prefix (e.g. another site)",
+        "gateway" => "Asks for a PIN and a number, then dials it (with a fixed prefix, or with its own permissions)",
         "audiosocket" => "Connects the call to an external voice service (AudioSocket), e.g. a voice bot",
         _ => "Own dialplan block",
     }
@@ -222,6 +222,9 @@ impl AppPage {
     fn has_class(&self, key: &str) -> bool {
         self.a.config.get("classes").and_then(|v| v.as_array()).is_some_and(|a| a.iter().any(|v| v.as_str() == Some(key)))
     }
+    fn has_kind(&self, kind: &str) -> bool {
+        self.a.config.get("kinds").and_then(|v| v.as_array()).is_some_and(|a| a.iter().any(|v| v.as_str() == Some(kind)))
+    }
     fn did_selected(&self, id: &i32) -> bool {
         self.a.config.get("outbound_did_id").and_then(|v| v.as_i64()) == Some(*id as i64)
     }
@@ -253,7 +256,7 @@ pub async fn edit(State(app): State<AppState>, u: CurrentUser, Path(id): Path<i3
     let members = if a.kind == "group" { members_of(&app.db, id).await? } else { vec![] };
     let token = if a.kind == "audiosocket" { token_info(&app.db, id).await? } else { None };
     let api_url = format!("{}/api/v1/apps/{id}/calls", app.cfg.public_url.trim_end_matches('/'));
-    let (classes, dids) = if a.kind == "audiosocket" { outbound_options(&app.db).await? } else { (vec![], vec![]) };
+    let (classes, dids) = if a.kind == "audiosocket" || a.kind == "gateway" { outbound_options(&app.db).await? } else { (vec![], vec![]) };
     render(AppPage { c: Ctx::new(&app, &u), a, media, members, token, new_token: String::new(), api_url, classes, dids })
 }
 
@@ -292,6 +295,30 @@ pub struct AppForm {
     outbound_did_id: String,
     #[serde(default)]
     daily_limit: String,
+    #[serde(default)]
+    kinds: Vec<String>,
+}
+
+/// Internal kinds a dial-through without prefix may call (4-digit numbers), as in trunk rules
+pub const GATEWAY_KINDS: &[&str] = &["person", "group", "ivr", "app"];
+
+/// Outbound permissions of an app that calls on (voice service, dial-through without prefix):
+/// existing classes only (never emergency), caller ID an own number, external calls per day.
+async fn outbound_cfg(db: &PgPool, f: &AppForm, cfg: &mut serde_json::Map<String, serde_json::Value>) -> Result<(), AppError> {
+    let known: Vec<String> = sqlx::query_scalar("SELECT key FROM route_classes WHERE key <> 'emergency'").fetch_all(db).await.map_err(anyhow::Error::from)?;
+    let classes: Vec<String> = f.classes.iter().filter(|c| known.contains(c)).cloned().collect();
+    let did: Option<i32> = f.outbound_did_id.parse().ok();
+    if let Some(d) = did {
+        let ok: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM dids WHERE id = $1)").bind(d).fetch_one(db).await.map_err(anyhow::Error::from)?;
+        if !ok {
+            return Err(AppError::BadRequest("Caller ID: unknown number.".into()));
+        }
+    }
+    let limit: i64 = f.daily_limit.trim().parse().unwrap_or(DEFAULT_DAILY_LIMIT).clamp(1, 1000);
+    cfg.insert("classes".into(), classes.into());
+    cfg.insert("outbound_did_id".into(), did.map(serde_json::Value::from).unwrap_or(serde_json::Value::Null));
+    cfg.insert("daily_limit".into(), limit.into());
+    Ok(())
 }
 
 fn pin_ok(p: &str) -> bool {
@@ -396,24 +423,31 @@ pub async fn save(State(app): State<AppState>, u: CurrentUser, Path(id): Path<i3
             if !a.company || !u.is_admin {
                 return Err(AppError::Forbidden("Dial-throughs are organization apps.".into()));
             }
-            if f.pin.is_empty() || !pin_ok(&f.pin) {
-                return Err(AppError::BadRequest("PIN: 3–8 digits (required).".into()));
+            // PIN: the admin decides; empty lets every caller through (the page warns)
+            if !f.pin.is_empty() && !(f.pin.len() >= 3 && f.pin.len() <= 12 && f.pin.chars().all(|c| c.is_ascii_digit())) {
+                return Err(AppError::BadRequest("PIN: 3–12 digits or empty.".into()));
             }
             let t = f.target.trim();
-            if t.is_empty() || t.len() > 8 || !t.chars().all(|c| c.is_ascii_digit()) {
-                return Err(AppError::BadRequest("Prefix: 1–8 digits (e.g. 78 for a site).".into()));
-            }
-            // the prefix must lead to a dial rule, otherwise every call ends in "invalid"
-            let routed: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM outbound_routes WHERE action = 'route' AND $1 LIKE match_prefix || '%')")
-                .bind(t)
-                .fetch_one(&app.db)
-                .await
-                .map_err(anyhow::Error::from)?;
-            if !routed {
-                return Err(AppError::BadRequest(format!("Prefix {t}: no dial rule routes it.")));
+            if !t.is_empty() {
+                if t.len() > 8 || !t.chars().all(|c| c.is_ascii_digit()) {
+                    return Err(AppError::BadRequest("Prefix: 1–8 digits (e.g. 78 for a site) or empty.".into()));
+                }
+                // the prefix must lead to a dial rule, otherwise every call ends in "invalid"
+                let routed: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM outbound_routes WHERE action = 'route' AND $1 LIKE match_prefix || '%')")
+                    .bind(t)
+                    .fetch_one(&app.db)
+                    .await
+                    .map_err(anyhow::Error::from)?;
+                if !routed {
+                    return Err(AppError::BadRequest(format!("Prefix {t}: no dial rule routes it.")));
+                }
             }
             cfg.insert("pin".into(), f.pin.clone().into());
             cfg.insert("target".into(), t.into());
+            // without a prefix: the app's own permissions
+            let kinds: Vec<&str> = GATEWAY_KINDS.iter().copied().filter(|k| f.kinds.iter().any(|x| x == k)).collect();
+            cfg.insert("kinds".into(), kinds.into());
+            outbound_cfg(&app.db, &f, &mut cfg).await?;
         }
         "audiosocket" => {
             if !a.company || !u.is_admin {
@@ -430,23 +464,7 @@ pub async fn save(State(app): State<AppState>, u: CurrentUser, Path(id): Path<i3
             cfg.insert("codec".into(), codec.into());
             cfg.insert("targets".into(), targets.into());
             cfg.insert("target_users".into(), target_ids.into());
-            // outbound: existing classes only, never emergency; caller ID an own number
-            let known: Vec<String> = sqlx::query_scalar("SELECT key FROM route_classes WHERE key <> 'emergency'")
-                .fetch_all(&app.db)
-                .await
-                .map_err(anyhow::Error::from)?;
-            let classes: Vec<String> = f.classes.iter().filter(|c| known.contains(c)).cloned().collect();
-            let did: Option<i32> = f.outbound_did_id.parse().ok();
-            if let Some(d) = did {
-                let ok: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM dids WHERE id = $1)").bind(d).fetch_one(&app.db).await.map_err(anyhow::Error::from)?;
-                if !ok {
-                    return Err(AppError::BadRequest("Caller ID: unknown number.".into()));
-                }
-            }
-            let limit: i64 = f.daily_limit.trim().parse().unwrap_or(DEFAULT_DAILY_LIMIT).clamp(1, 1000);
-            cfg.insert("classes".into(), classes.into());
-            cfg.insert("outbound_did_id".into(), did.map(serde_json::Value::from).unwrap_or(serde_json::Value::Null));
-            cfg.insert("daily_limit".into(), limit.into());
+            outbound_cfg(&app.db, &f, &mut cfg).await?;
         }
         _ => {}
     }
@@ -692,6 +710,7 @@ pub async fn company_create(State(app): State<AppState>, crate::auth::Admin(u): 
         "announcement" => serde_json::json!({"repeat": 1}),
         "group" => serde_json::json!({"ring_s": 30}),
         "audiosocket" => serde_json::json!({"codec": "slin16"}),
+        "gateway" => serde_json::json!({"kinds": ["person", "group"]}),
         _ => serde_json::json!({}),
     };
     let id: i32 = sqlx::query_scalar("INSERT INTO apps (owner_user_id, number, name, kind, config) VALUES (NULL, $1, $2, $3, $4) RETURNING id")

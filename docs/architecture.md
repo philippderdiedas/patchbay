@@ -348,17 +348,17 @@ inbound rule, a forward or a no-answer rule. The dialplan branch is `sub-app`; s
 | Call group | members (added by extension, may leave themselves) ring at once via `group-member`; optional caller-name prefix |
 | Script | a Rhai script produces text spoken through a Wyoming TTS server (`PBX_TTS`); test run on the app page |
 | Alias | forwards to another internal number (internal only, at most 3 hops) |
-| Dial-through (`gateway`) | PIN, then a number ending with `#`; dials fixed prefix + number through `sub-outbound` with a one-shot permission for exactly that number |
+| Dial-through (`gateway`) | optional PIN, then a number ending with `#`. With a prefix: prefix + number through `sub-outbound` with a one-shot permission for exactly that number. Without: 4-digit numbers through `sub-internal` with the app's kinds, others through `sub-outbound` with the app's classes, caller ID and daily limit (`PBX_APP_CALLER`, view `app_caller`, like a voice service API call) |
 | Voice service (`audiosocket`) | optional PIN, then the call goes as an AudioSocket stream (new UUID) to an external service (IPv4:port, slin16/slin). The service starts calls to persons only through the call API (`POST /api/v1/apps/<id>/calls`, app token): patchbay-web checks token, person (active, not on DND, the app's list by person id) and values and originates `Local/<ext>@group-member` (30 s); when answered, context `app-call` connects to the service with the UUID it sent. With dialling classes also external numbers: `Local/<number>@app-call-out` → `sub-outbound` with the app's classes and caller ID (`PBX_APP_CALLER`, view `app_caller`, never emergency), denied numbers end unanswered (`PBX_PARALLEL`). Calls to the app report {uuid, caller, DID, verified = click-to-call of a signed-in person (PBX_C2C_EXT) or own signed-in device via sub-devkey/CALLER_INFO, as in sub-outbound} to `/internal/app/inbound` before connecting; the service reads it with `GET /api/v1/apps/<id>/calls/<uuid>` (in memory, 15 minutes) |
 
 **Organization and personal apps.** Admins create organization apps (number range
 `PBX_NUMBERS_COMPANY`, all kinds). Persons with phone permission create personal apps
 (`PBX_NUMBERS_APP`) when `PBX_USER_APPS` allows the kind. Apps inherit reachability, not their
-owner's rights: no app can dial out, except the dial-through, which is therefore organization-only
-(`apps::COMPANY_ONLY_KINDS`; `app_dialplan` never activates a personal one) – whoever knows its PIN
-dials anything behind its prefix, so the prefix should be narrow (e.g. a site prefix). The voice
-service (AudioSocket) is organization-only as well: it sends calls to an external host, and its
-token starts calls (persons only). Only
+owner's rights: only the apps that call on – dial-through and voice service (AudioSocket) – dial
+out, so they are organization-only (`apps::COMPANY_ONLY_KINDS`; `app_dialplan` never activates a
+personal one). They call with their own permissions (dialling classes, caller ID, daily limit,
+internal kinds; view `app_caller`), never with a person's; the dial-through with a prefix keeps its
+one-shot permission for prefix + number, so the prefix should be narrow (e.g. a site prefix). Only
 organization apps can be call targets, because a personal app could be changed or deleted by its
 owner at any time.
 

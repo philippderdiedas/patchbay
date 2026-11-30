@@ -1173,7 +1173,7 @@ fn de_pairs() -> Vec<(&'static str, &'static str)> {
         ("Persons to call", "Anrufbare Personen"),
         ("external numbers the API may call, through the dial rules like a person with these classes; none: internal numbers only. Never emergency numbers", "externe Nummern, die die API anrufen darf, über die Wahlregeln wie eine Person mit diesen Klassen; keine: nur interne Nummern. Nie Notrufnummern"),
         ("External calls per day", "Externe Anrufe pro Tag"),
-        ("at most, within 24 hours (protects against a runaway or misused service)", "höchstens, innerhalb von 24 Stunden (Schutz vor einem außer Kontrolle geratenen oder missbrauchten Dienst)"),
+        ("attempts per calendar day, also refused numbers (protects against a runaway or misused service)", "Versuche pro Kalendertag, auch abgelehnte Nummern (Schutz vor einem außer Kontrolle geratenen oder missbrauchten Dienst)"),
         ("“to”: an internal number of a kind ticked above, or with dialling classes a phone number (e.g. 0451123456).", "„to“: eine interne Nummer einer oben angehakten Art oder, mit Wählklassen, eine Rufnummer (z. B. 0451123456)."),
         ("Call API", "Anruf-API"),
         ("The service starts calls to persons through Patchbay instead of AMI/ARI: when the person answers, the call is connected to the service with the UUID it sent (first AudioSocket frame).", "Der Dienst startet Anrufe an Personen über Patchbay statt über AMI/ARI: Nimmt die Person ab, wird der Anruf mit der mitgeschickten UUID (erster AudioSocket-Frame) zum Dienst verbunden."),

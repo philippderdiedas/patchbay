@@ -3,6 +3,7 @@
 
 mod admin;
 mod ami;
+mod appcall;
 mod apps;
 mod auth;
 mod bot;
@@ -540,7 +541,7 @@ async fn main() -> Result<()> {
         // callbacks from the chat server: no browser origin, authenticated by token/signature
         .merge(bot::router())
         // app call API (AudioSocket apps): no browser, authenticated by the app's token
-        .merge(apps::api_router())
+        .merge(appcall::api_router())
         .with_state(state);
 
     let addr: SocketAddr = cfg.listen.parse().with_context(|| format!("PBX_LISTEN={}: expected address:port", cfg.listen))?;

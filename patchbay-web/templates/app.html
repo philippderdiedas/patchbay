@@ -46,7 +46,7 @@
       <option value="">{{ c.t.s("Route default") }}</option>
       {% for (did_id, e164, label) in dids %}<option value="{{ did_id }}" {% if self.did_selected(did_id) %}selected{% endif %}>{{ e164 }} {{ label }}</option>{% endfor %}
     </select></td></tr>
-    <tr><th>{{ c.t.s("External calls per day") }}</th><td><input name="daily_limit" type="number" min="1" max="1000" value="{% if a.cfg("daily_limit").is_empty() %}50{% else %}{{ a.cfg("daily_limit") }}{% endif %}" class="short"> <span class="muted">{{ c.t.s("at most, within 24 hours (protects against a runaway or misused service)") }}</span></td></tr>
+    <tr><th>{{ c.t.s("External calls per day") }}</th><td><input name="daily_limit" type="number" min="1" max="1000" value="{% if a.cfg("daily_limit").is_empty() %}50{% else %}{{ a.cfg("daily_limit") }}{% endif %}" class="short"> <span class="muted">{{ c.t.s("attempts per calendar day, also refused numbers (protects against a runaway or misused service)") }}</span></td></tr>
     {% endif %}
     {% if a.kind == "script" %}
     <tr><th>{{ c.t.s("Script") }}</th><td>

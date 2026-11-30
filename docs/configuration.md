@@ -327,9 +327,8 @@ call on at the site's cost within its permissions (the page warns). After 5 wron
   kinds ticked under "Internal numbers" (person, call group, IVR, app; like a trunk rule, no
   feature codes); everything else through the dial rules with the app's "Outbound calls" classes
   (never emergency numbers), its "Caller ID" (own number or the rule's default; with neither the
-  caller's own number goes out as transit, which some providers refuse) and at most "External calls
-  per day" attempts per calendar day in the site's time zone (all callers together, also refused
-  numbers; Asterisk database `pbx_appday`, reset: `database deltree pbx_appday`). A number the
+  caller's own number goes out as transit, which some providers refuse) and its "External calls
+  per day" (all callers together; over the limit: "all circuits busy"). A number the
   classes do not allow is answered with "service not available". A caller transferred to the app
   keeps the app's permissions, not those of the person who transferred them.
 
@@ -337,7 +336,9 @@ call on at the site's cost within its permissions (the page warns). After 5 wron
 permissions on the app page: *Internal numbers* (kinds person, call group, IVR, app; never a
 dial-through, whose permissions are its own), *Persons to call* (optional list; the list keeps the
 persons, not their extensions), *Outbound calls* (dialling classes, never emergency), *Caller ID*
-and *External calls per day*. They never use a person's or a trunk's rights, and a call they place
+and *External calls per day* (every attempt to an external number counts, also refused ones, per
+calendar day in the site's time zone, counted in `sub-outbound`; Asterisk database `pbx_appday`,
+reset: `database deltree pbx_appday`). They never use a person's or a trunk's rights, and a call they place
 never reaches a dial-through, however it gets there (alias, IVR option, group target). The kinds
 and the persons list apply to the number dialled: a call group, IVR or app reached that way rings
 its own members and follows its own targets (e.g. an IVR option or a group's no-answer target to
@@ -382,12 +383,13 @@ voice bot. The service needs no AMI or ARI access:
   or the rule's default), so routes, trunks and channel limits apply as for a person. A number the
   classes do not allow ends without being answered (the service gets no connection). Emergency
   numbers are refused (in every form, e.g. `0112`, `+49112`). "External calls per day" (default 50, at most
-  1000) caps them within 24 hours (audit log `app.api_call_out`). Without classes the app calls
+  1000) caps them like a dial-through's (see there; a call over the limit ends unanswered, the API
+  still answers `202`; audit log `app.api_call_out`). Without classes the app calls
   persons only. At most 20 calls per minute and app (persons and external numbers). Answers: `202 {"uuid": …}`
   once Asterisk took the call (the service learns about an answer by the AudioSocket connection;
   none within about 35 s means not answered or busy), `401` token/app, `400` values, `403` person
   not allowed, external number without classes or an emergency number, `404` no such active person, `409` person on DND or the app has no valid service
-  address, `429` too many calls (per minute or the daily limit), `502` Asterisk refused, `503` database. Audit log: `app.api_call`.
+  address, `429` more than 20 calls per minute, `502` Asterisk refused, `503` database. Audit log: `app.api_call`.
 
 **Conferences:** room PIN and moderator PIN are optional and stored in plain text (Asterisk must
 compare them; they are no PBX credentials). Give every conference reachable from an external

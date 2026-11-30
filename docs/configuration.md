@@ -342,7 +342,8 @@ voice bot. The service needs no AMI or ARI access:
 - *Who is on a call* (for the service, right after the AudioSocket connection):
   `GET https://<pbx>/api/v1/apps/<id>/calls/<uuid>` with the same token. Incoming:
   `{"uuid", "direction": "in", "from", "from_e164", "name", "did", "verified"}`. `verified` is true
-  only for an own signed-in device (`from` is then the person's extension); a call over a trunk or
+  only for an own signed-in device or a signed-in person's click-to-call (web, chat bot; `from` is
+  then the person's extension); a call over a trunk or
   IAX (also one transferred by a person, or whose number looks like a colleague's) is never
   verified, and its `from` is the caller ID as it came (proves nothing; `from_e164` normalised, or
   null). `did`: own number the call came in on. Calls the service started:
@@ -351,8 +352,7 @@ voice bot. The service needs no AMI or ARI access:
   leave the app's PIN empty and let the service ask for its own PIN, with its own lock against
   guessing. Both describe who *started* the call and do not change later: a person can hand it on
   afterwards (attended transfer), so ask for the service's own PIN again before anything
-  sensitive. Calls that reach the app through a Local leg (click-to-call, call group ringing) are
-  never verified. A UUID already used by another app's call is refused (`409`).
+  sensitive. A UUID already used by another app's call is refused (`409`).
 - *External numbers* only with "Outbound calls" (dialling classes, like a person's; never
   emergency) on the app page: `"to"` is then also a phone number (digits, optionally `+`), dialled
   through the dial rules (`sub-outbound`) with the app's classes and its "Caller ID" (an own number

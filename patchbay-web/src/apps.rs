@@ -921,7 +921,9 @@ fn api_error(status: axum::http::StatusCode, msg: &str) -> Response {
 /// or all), never external numbers: the service needs no AMI/ARI access. 202 {"uuid": …} once
 /// Asterisk took the call (Async Originate: whether it is answered, the service learns from the
 /// AudioSocket connection).
-pub async fn api_call(State(app): State<AppState>, Path(id): Path<i32>, headers: axum::http::HeaderMap, body: axum::body::Bytes) -> Response {
+/// The app behind a call API request: its bearer token, for an active voice service app with this
+/// id. (number, name, config) or the error answer.
+async fn api_app(app: &AppState, id: i32, headers: &axum::http::HeaderMap) -> Result<(i16, String, serde_json::Value), Response> {
     use axum::http::StatusCode;
     let auth = headers.get(axum::http::header::AUTHORIZATION).and_then(|v| v.to_str().ok()).unwrap_or("");
     let token = match auth.split_once(' ') {
@@ -929,7 +931,7 @@ pub async fn api_call(State(app): State<AppState>, Path(id): Path<i32>, headers:
         _ => "",
     };
     if token.is_empty() {
-        return api_error(StatusCode::UNAUTHORIZED, "token missing");
+        return Err(api_error(StatusCode::UNAUTHORIZED, "token missing"));
     }
     let row: Result<Option<(i16, String, serde_json::Value)>, _> = sqlx::query_as(
         "SELECT a.number, a.name, a.config FROM app_api_tokens t JOIN apps a ON a.id = t.app_id
@@ -940,16 +942,24 @@ pub async fn api_call(State(app): State<AppState>, Path(id): Path<i32>, headers:
     .bind(sha256_hex(token))
     .fetch_optional(&app.db)
     .await;
-    let (number, name, config) = match row {
-        Ok(Some(r)) => r,
+    match row {
+        Ok(Some(r)) => Ok(r),
         Ok(None) => {
             tracing::warn!("app call API: wrong token or app {id} not active");
-            return api_error(StatusCode::UNAUTHORIZED, "wrong token, or the app is not active");
+            Err(api_error(StatusCode::UNAUTHORIZED, "wrong token, or the app is not active"))
         }
         Err(e) => {
             tracing::warn!("app call API: {e:#}");
-            return api_error(StatusCode::SERVICE_UNAVAILABLE, "database");
+            Err(api_error(StatusCode::SERVICE_UNAVAILABLE, "database"))
         }
+    }
+}
+
+pub async fn api_call(State(app): State<AppState>, Path(id): Path<i32>, headers: axum::http::HeaderMap, body: axum::body::Bytes) -> Response {
+    use axum::http::StatusCode;
+    let (number, name, config) = match api_app(&app, id, &headers).await {
+        Ok(r) => r,
+        Err(resp) => return resp,
     };
     let Ok(f) = serde_json::from_slice::<ApiCall>(&body) else {
         return api_error(StatusCode::BAD_REQUEST, "body: {\"to\": \"<extension>\", \"uuid\": \"<uuid>\"}");
@@ -1003,6 +1013,7 @@ pub async fn api_call(State(app): State<AppState>, Path(id): Path<i32>, headers:
     }
     let _ = sqlx::query("UPDATE app_api_tokens SET last_used_at = now() WHERE app_id = $1").bind(id).execute(&app.db).await;
     let _ = db::audit(&app.db, &format!("app:{number}"), "app.api_call", &format!("user:{to}"), serde_json::json!({"uuid": uuid})).await;
+    remember_call(&uuid, CallInfo::outbound(id, to));
     (StatusCode::ACCEPTED, axum::Json(serde_json::json!({"uuid": uuid}))).into_response()
 }
 
@@ -1052,12 +1063,132 @@ async fn api_external(app: &AppState, id: i32, number: i16, config: &serde_json:
     let _ = sqlx::query("UPDATE app_api_tokens SET last_used_at = now() WHERE app_id = $1").bind(id).execute(&app.db).await;
     // the audit entry counts for the daily limit
     let _ = db::audit(&app.db, &format!("app:{number}"), "app.api_call_out", &format!("number:{to}"), serde_json::json!({"uuid": uuid})).await;
+    remember_call(uuid, CallInfo::outbound(id, to));
     (StatusCode::ACCEPTED, axum::Json(serde_json::json!({"uuid": uuid}))).into_response()
+}
+
+// --- Call info per UUID (GET /api/v1/apps/{id}/calls/{uuid}) -------------------------------------
+
+/// What the service may learn about one of its calls. Kept in memory for CALL_INFO_TTL: the
+/// service asks right after the AudioSocket connection; after a restart of patchbay-web the
+/// running calls are unknown (404), which the service treats like an unverified caller.
+#[derive(Clone)]
+struct CallInfo {
+    app_id: i32,
+    /// "in" (call to the app's number) or "out" (started through the API)
+    direction: &'static str,
+    /// in: the caller as it came (a person's extension when verified); out: the number called
+    party: String,
+    name: String,
+    /// in: own number (E.164) the call came in on, empty for internal calls
+    did: String,
+    /// in: the caller is an own signed-in device (party = its person's extension)
+    verified: bool,
+    at: std::time::Instant,
+}
+
+impl CallInfo {
+    fn outbound(app_id: i32, to: &str) -> Self {
+        CallInfo { app_id, direction: "out", party: to.to_string(), name: String::new(), did: String::new(), verified: false, at: std::time::Instant::now() }
+    }
+}
+
+const CALL_INFO_TTL: std::time::Duration = std::time::Duration::from_secs(15 * 60);
+const CALL_INFO_MAX: usize = 5000;
+static CALL_INFO: std::sync::Mutex<Option<std::collections::HashMap<String, CallInfo>>> = std::sync::Mutex::new(None);
+
+fn remember_call(uuid: &str, info: CallInfo) {
+    let mut g = CALL_INFO.lock().unwrap();
+    let m = g.get_or_insert_with(Default::default);
+    m.retain(|_, c| c.at.elapsed() < CALL_INFO_TTL);
+    if m.len() >= CALL_INFO_MAX {
+        // a flood of calls: drop the oldest
+        if let Some(k) = m.iter().min_by_key(|(_, c)| c.at).map(|(k, _)| k.clone()) {
+            m.remove(&k);
+        }
+    }
+    m.insert(uuid.to_string(), info);
+}
+
+fn recall(uuid: &str) -> Option<CallInfo> {
+    let g = CALL_INFO.lock().unwrap();
+    g.as_ref()?.get(uuid).filter(|c| c.at.elapsed() < CALL_INFO_TTL).cloned()
+}
+
+/// Caller ID text from the dialplan: printable, at most 80 characters
+fn clean(s: &str, max: usize) -> String {
+    s.chars().filter(|c| !c.is_control()).take(max).collect()
+}
+
+#[derive(Deserialize)]
+struct InboundCall {
+    id: i32,
+    uuid: String,
+    #[serde(default)]
+    from: String,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    did: String,
+    #[serde(default)]
+    verified: String,
+}
+
+/// POST /internal/app/inbound (dialplan, exten audiosocket in sub-app): a call to a voice service
+/// app is about to be connected with this UUID.
+async fn internal_inbound(axum::Form(f): axum::Form<InboundCall>) -> &'static str {
+    let uuid = f.uuid.trim().to_ascii_lowercase();
+    if !valid_uuid(&uuid) {
+        return "err";
+    }
+    let name = clean(&f.name, 80);
+    let from = clean(&f.from, 40);
+    remember_call(
+        &uuid,
+        CallInfo {
+            app_id: f.id,
+            direction: "in",
+            name: if name == from { String::new() } else { name },
+            party: from,
+            did: clean(&f.did, 20),
+            verified: f.verified == "1",
+            at: std::time::Instant::now(),
+        },
+    );
+    "ok"
+}
+
+/// GET /api/v1/apps/{id}/calls/{uuid} with the app's token: who is on this call. Incoming:
+/// {"uuid", "direction": "in", "from", "from_e164", "name", "did", "verified"}; "verified" only
+/// for an own signed-in device ("from" is then the person's extension), an external caller ID is
+/// never proof. Calls started through the API: {"uuid", "direction": "out", "to"}. 404 unknown
+/// (another app's call, older than 15 minutes, or patchbay-web restarted meanwhile).
+pub async fn api_call_info(State(app): State<AppState>, Path((id, uuid)): Path<(i32, String)>, headers: axum::http::HeaderMap) -> Response {
+    use axum::http::StatusCode;
+    if let Err(resp) = api_app(&app, id, &headers).await {
+        return resp;
+    }
+    let uuid = uuid.trim().to_ascii_lowercase();
+    let Some(c) = recall(&uuid).filter(|c| c.app_id == id) else {
+        return api_error(StatusCode::NOT_FOUND, "unknown call");
+    };
+    let body = if c.direction == "out" {
+        serde_json::json!({"uuid": uuid, "direction": "out", "to": c.party})
+    } else {
+        let e164 = if c.verified { None } else { crate::admin::to_e164_with(&c.party, &app.cfg.country_code) };
+        serde_json::json!({
+            "uuid": uuid, "direction": "in", "from": c.party, "from_e164": e164,
+            "name": c.name, "did": c.did, "verified": c.verified,
+        })
+    };
+    (StatusCode::OK, axum::Json(body)).into_response()
 }
 
 /// The app call API (no browser, no session: authenticated by the app's token).
 pub fn api_router() -> axum::Router<AppState> {
-    axum::Router::new().route("/api/v1/apps/{id}/calls", axum::routing::post(api_call).layer(axum::extract::DefaultBodyLimit::max(4096)))
+    axum::Router::new()
+        .route("/api/v1/apps/{id}/calls", axum::routing::post(api_call).layer(axum::extract::DefaultBodyLimit::max(4096)))
+        .route("/api/v1/apps/{id}/calls/{uuid}", axum::routing::get(api_call_info))
 }
 
 // --- Script apps -------------------------------------------------------------------------------
@@ -1174,6 +1305,7 @@ pub fn internal_router(app: AppState) -> axum::Router {
     axum::Router::new()
         .route("/internal/app/script", axum::routing::post(internal_script))
         .route("/internal/app/pinfail", axum::routing::post(internal_pinfail))
+        .route("/internal/app/inbound", axum::routing::post(internal_inbound))
         .with_state(app)
 }
 
@@ -1196,6 +1328,15 @@ mod tests {
         for bad in ["", "3f2b6a1c9d4e4f6a8b2c1a2b3c4d5e6f", "3f2b6a1c-9d4e-4f6a-8b2c-1a2b3c4d5e6", "3f2b6a1c-9d4e-4f6a-8b2c-1a2b3c4d5e6g", "3f2b6a1c-9d4e-4f6a-8b2c/1a2b3c4d5e6f", "3f2b6a1c-9d4e-4f6a-8b2c-1a2b3c4d5e6f)"] {
             assert!(!valid_uuid(bad), "{bad}");
         }
+    }
+
+    #[test]
+    fn call_info() {
+        let u = "3f2b6a1c-9d4e-4f6a-8b2c-1a2b3c4d5e6f";
+        remember_call(u, CallInfo::outbound(3, "1000"));
+        assert_eq!(recall(u).map(|c| (c.app_id, c.party)), Some((3, "1000".to_string())));
+        assert!(recall("00000000-0000-0000-0000-000000000000").is_none());
+        assert_eq!(clean("a\r\nb", 80), "ab");
     }
 
     #[test]

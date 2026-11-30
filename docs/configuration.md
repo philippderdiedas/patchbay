@@ -339,6 +339,18 @@ voice bot. The service needs no AMI or ARI access:
   for that number); when the person answers, the call goes to the service with that UUID as the
   first frame, so the service knows which of its calls it is. "Persons to call" limits the persons
   (empty: every active person; the list keeps the persons, not the extensions).
+- *Who is on a call* (for the service, right after the AudioSocket connection):
+  `GET https://<pbx>/api/v1/apps/<id>/calls/<uuid>` with the same token. Incoming:
+  `{"uuid", "direction": "in", "from", "from_e164", "name", "did", "verified"}`. `verified` is true
+  only for an own signed-in device (`from` is then the person's extension); a call over a trunk or
+  IAX (also one transferred by a person, or whose number looks like a colleague's) is never
+  verified, and its `from` is the caller ID as it came (proves nothing; `from_e164` normalised, or
+  null). `did`: own number the call came in on. Calls the service started:
+  `{"uuid", "direction": "out", "to"}`. Kept 15 minutes in memory: `404` for unknown, another
+  app's or older calls, or after a restart of patchbay-web. To decide by caller (e.g. a guest mode)
+  leave the app's PIN empty and let the service ask for its own PIN, with its own lock against
+  guessing. Both describe who *started* the call: a person can hand it on afterwards (attended
+  transfer), so ask again before anything sensitive.
 - *External numbers* only with "Outbound calls" (dialling classes, like a person's; never
   emergency) on the app page: `"to"` is then also a phone number (digits, optionally `+`), dialled
   through the dial rules (`sub-outbound`) with the app's classes and its "Caller ID" (an own number

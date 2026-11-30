@@ -212,6 +212,29 @@ struct AppPage {
     new_token: String,
     /// the app call API's URL (kind "audiosocket")
     api_url: String,
+    /// kind "audiosocket": dialling classes to choose from (key, name; never emergency)
+    classes: Vec<(String, String)>,
+    /// kind "audiosocket": own numbers for the caller ID (id, E.164, label)
+    dids: Vec<(i32, String, String)>,
+}
+
+impl AppPage {
+    fn has_class(&self, key: &str) -> bool {
+        self.a.config.get("classes").and_then(|v| v.as_array()).is_some_and(|a| a.iter().any(|v| v.as_str() == Some(key)))
+    }
+    fn did_selected(&self, id: &i32) -> bool {
+        self.a.config.get("outbound_did_id").and_then(|v| v.as_i64()) == Some(*id as i64)
+    }
+}
+
+/// Classes and own numbers for a voice service app's outbound calls
+async fn outbound_options(db: &PgPool) -> Result<(Vec<(String, String)>, Vec<(i32, String, String)>), AppError> {
+    let classes = sqlx::query_as("SELECT key, name FROM route_classes WHERE key <> 'emergency' ORDER BY builtin DESC, name")
+        .fetch_all(db)
+        .await
+        .map_err(anyhow::Error::from)?;
+    let dids = sqlx::query_as("SELECT id, e164, label FROM dids ORDER BY e164").fetch_all(db).await.map_err(anyhow::Error::from)?;
+    Ok((classes, dids))
 }
 
 pub async fn edit(State(app): State<AppState>, u: CurrentUser, Path(id): Path<i32>) -> Result<Response, AppError> {
@@ -230,7 +253,8 @@ pub async fn edit(State(app): State<AppState>, u: CurrentUser, Path(id): Path<i3
     let members = if a.kind == "group" { members_of(&app.db, id).await? } else { vec![] };
     let token = if a.kind == "audiosocket" { token_info(&app.db, id).await? } else { None };
     let api_url = format!("{}/api/v1/apps/{id}/calls", app.cfg.public_url.trim_end_matches('/'));
-    render(AppPage { c: Ctx::new(&app, &u), a, media, members, token, new_token: String::new(), api_url })
+    let (classes, dids) = if a.kind == "audiosocket" { outbound_options(&app.db).await? } else { (vec![], vec![]) };
+    render(AppPage { c: Ctx::new(&app, &u), a, media, members, token, new_token: String::new(), api_url, classes, dids })
 }
 
 #[derive(Deserialize)]
@@ -262,6 +286,12 @@ pub struct AppForm {
     codec: String,
     #[serde(default)]
     targets: String,
+    #[serde(default)]
+    classes: Vec<String>,
+    #[serde(default)]
+    outbound_did_id: String,
+    #[serde(default)]
+    daily_limit: String,
 }
 
 fn pin_ok(p: &str) -> bool {
@@ -400,6 +430,23 @@ pub async fn save(State(app): State<AppState>, u: CurrentUser, Path(id): Path<i3
             cfg.insert("codec".into(), codec.into());
             cfg.insert("targets".into(), targets.into());
             cfg.insert("target_users".into(), target_ids.into());
+            // outbound: existing classes only, never emergency; caller ID an own number
+            let known: Vec<String> = sqlx::query_scalar("SELECT key FROM route_classes WHERE key <> 'emergency'")
+                .fetch_all(&app.db)
+                .await
+                .map_err(anyhow::Error::from)?;
+            let classes: Vec<String> = f.classes.iter().filter(|c| known.contains(c)).cloned().collect();
+            let did: Option<i32> = f.outbound_did_id.parse().ok();
+            if let Some(d) = did {
+                let ok: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM dids WHERE id = $1)").bind(d).fetch_one(&app.db).await.map_err(anyhow::Error::from)?;
+                if !ok {
+                    return Err(AppError::BadRequest("Caller ID: unknown number.".into()));
+                }
+            }
+            let limit: i64 = f.daily_limit.trim().parse().unwrap_or(DEFAULT_DAILY_LIMIT).clamp(1, 1000);
+            cfg.insert("classes".into(), classes.into());
+            cfg.insert("outbound_did_id".into(), did.map(serde_json::Value::from).unwrap_or(serde_json::Value::Null));
+            cfg.insert("daily_limit".into(), limit.into());
         }
         _ => {}
     }
@@ -823,7 +870,8 @@ pub async fn token_create(State(app): State<AppState>, crate::auth::Admin(u): cr
     db::audit(&app.db, &u.session.sub, "app.token_create", &format!("app:{}", a.number), serde_json::json!({})).await?;
     let token_row = token_info(&app.db, id).await?;
     let api_url = format!("{}/api/v1/apps/{id}/calls", app.cfg.public_url.trim_end_matches('/'));
-    let mut resp = render(AppPage { c: Ctx::new(&app, &u), a, media: vec![], members: vec![], token: token_row, new_token: token, api_url })?;
+    let (classes, dids) = outbound_options(&app.db).await?;
+    let mut resp = render(AppPage { c: Ctx::new(&app, &u), a, media: vec![], members: vec![], token: token_row, new_token: token, api_url, classes, dids })?;
     resp.headers_mut().insert(axum::http::header::CACHE_CONTROL, axum::http::HeaderValue::from_static("no-store"));
     Ok(resp)
 }
@@ -835,6 +883,9 @@ pub async fn token_delete(State(app): State<AppState>, crate::auth::Admin(u): cr
     db::audit(&app.db, &u.session.sub, "app.token_delete", &format!("app:{}", a.number), serde_json::json!({})).await?;
     Ok(Redirect::to(&format!("/apps/{id}#api")).into_response())
 }
+
+/// external calls per app and 24 hours unless the app sets its own (1–1000)
+const DEFAULT_DAILY_LIMIT: i64 = 50;
 
 /// API calls per app and minute (a service gone wild must not ring everybody's phones in a loop)
 const API_CALLS_PER_MINUTE: usize = 20;
@@ -904,9 +955,6 @@ pub async fn api_call(State(app): State<AppState>, Path(id): Path<i32>, headers:
         return api_error(StatusCode::BAD_REQUEST, "body: {\"to\": \"<extension>\", \"uuid\": \"<uuid>\"}");
     };
     let to = f.to.trim();
-    if to.len() != 4 || !to.chars().all(|c| c.is_ascii_digit()) || to.starts_with('0') {
-        return api_error(StatusCode::BAD_REQUEST, "to: a person's extension (4 digits)");
-    }
     let uuid = f.uuid.trim().to_ascii_lowercase();
     if !valid_uuid(&uuid) {
         return api_error(StatusCode::BAD_REQUEST, "uuid: 8-4-4-4-12 hex digits");
@@ -915,6 +963,13 @@ pub async fn api_call(State(app): State<AppState>, Path(id): Path<i32>, headers:
     let Ok(target) = check_audiosocket_target(&s("target")) else {
         return api_error(StatusCode::CONFLICT, "the app has no valid service address");
     };
+    let codec = if s("codec") == "slin" { "slin" } else { "slin16" };
+    let clean_name: String = name.chars().filter(|c| !matches!(c, '"' | '\r' | '\n' | ',' | '<' | '>' | '\\')).collect();
+    let callerid = format!("\"{clean_name}\" <{number}>");
+    let is_person = to.len() == 4 && to.chars().all(|c| c.is_ascii_digit()) && !to.starts_with('0');
+    if !is_person {
+        return api_external(&app, id, number, &config, to, &uuid, &target, codec, &callerid).await;
+    }
     // an active person with phone permission (as a call to the extension would need)
     let person: Result<Option<(i32, bool)>, _> =
         sqlx::query_as("SELECT id, dnd FROM users WHERE extension::text = $1 AND enabled AND phone_allowed AND deleted_at IS NULL")
@@ -940,9 +995,6 @@ pub async fn api_call(State(app): State<AppState>, Path(id): Path<i32>, headers:
     if !api_rate_ok(id) {
         return api_error(StatusCode::TOO_MANY_REQUESTS, "too many calls, at most 20 per minute");
     }
-    let codec = if s("codec") == "slin" { "slin" } else { "slin16" };
-    let clean_name: String = name.chars().filter(|c| !matches!(c, '"' | '\r' | '\n' | ',' | '<' | '>' | '\\')).collect();
-    let callerid = format!("\"{clean_name}\" <{number}>");
     let channel = format!("Local/{to}@group-member");
     let vars = [("PBX_APP_TARGET", target.as_str()), ("PBX_APP_UUID", uuid.as_str()), ("PBX_APP_AUDIO", codec)];
     if let Err(e) = crate::ami::originate(&channel, "app-call", "s", &callerid, &vars).await {
@@ -951,6 +1003,54 @@ pub async fn api_call(State(app): State<AppState>, Path(id): Path<i32>, headers:
     }
     let _ = sqlx::query("UPDATE app_api_tokens SET last_used_at = now() WHERE app_id = $1").bind(id).execute(&app.db).await;
     let _ = db::audit(&app.db, &format!("app:{number}"), "app.api_call", &format!("user:{to}"), serde_json::json!({"uuid": uuid})).await;
+    (StatusCode::ACCEPTED, axum::Json(serde_json::json!({"uuid": uuid}))).into_response()
+}
+
+/// External number from the call API: only with dialling classes on the app, never an emergency
+/// number, at most daily_limit per 24 hours. Local/<number>@app-call-out goes through sub-outbound
+/// with the app's classes and caller ID (dial rules, trunks, channel limits as for a person).
+#[allow(clippy::too_many_arguments)]
+async fn api_external(app: &AppState, id: i32, number: i16, config: &serde_json::Value, to: &str, uuid: &str, target: &str, codec: &str, callerid: &str) -> Response {
+    use axum::http::StatusCode;
+    let digits = to.strip_prefix('+').unwrap_or(to);
+    if digits.len() < 3 || digits.len() > 20 || !digits.chars().all(|c| c.is_ascii_digit()) {
+        return api_error(StatusCode::BAD_REQUEST, "to: a person's extension (4 digits) or a phone number (digits, optionally +)");
+    }
+    let classes = config.get("classes").and_then(|v| v.as_array()).map(|a| a.len()).unwrap_or(0);
+    if classes == 0 {
+        return api_error(StatusCode::FORBIDDEN, "this app may not call external numbers (no dialling classes)");
+    }
+    // emergency numbers never, also with a leading 0 (sub-outbound would correct 0112 to 112)
+    let short = digits.strip_prefix('0').unwrap_or(digits);
+    if app.cfg.emergency_numbers.iter().any(|e| e == digits || e == short) {
+        return api_error(StatusCode::FORBIDDEN, "emergency numbers cannot be called by an app");
+    }
+    let limit = config.get("daily_limit").and_then(|v| v.as_i64()).unwrap_or(DEFAULT_DAILY_LIMIT);
+    let used: Result<i64, _> = sqlx::query_scalar("SELECT count(*) FROM audit_log WHERE actor = $1 AND action = 'app.api_call_out' AND at > now() - interval '24 hours'")
+        .bind(format!("app:{number}"))
+        .fetch_one(&app.db)
+        .await;
+    match used {
+        Ok(n) if n >= limit => return api_error(StatusCode::TOO_MANY_REQUESTS, &format!("daily limit of {limit} external calls reached")),
+        Ok(_) => {}
+        Err(e) => {
+            tracing::warn!("app call API: {e:#}");
+            return api_error(StatusCode::SERVICE_UNAVAILABLE, "database");
+        }
+    }
+    if !api_rate_ok(id) {
+        return api_error(StatusCode::TOO_MANY_REQUESTS, "too many calls, at most 20 per minute");
+    }
+    let id_s = id.to_string();
+    let channel = format!("Local/{to}@app-call-out");
+    let vars = [("PBX_APP_CALLER", id_s.as_str()), ("PBX_APP_TARGET", target), ("PBX_APP_UUID", uuid), ("PBX_APP_AUDIO", codec)];
+    if let Err(e) = crate::ami::originate(&channel, "app-call", "s", callerid, &vars).await {
+        tracing::warn!("app call API: app {number} → {to}: {e:#}");
+        return api_error(StatusCode::BAD_GATEWAY, "Asterisk did not accept the call");
+    }
+    let _ = sqlx::query("UPDATE app_api_tokens SET last_used_at = now() WHERE app_id = $1").bind(id).execute(&app.db).await;
+    // the audit entry counts for the daily limit
+    let _ = db::audit(&app.db, &format!("app:{number}"), "app.api_call_out", &format!("number:{to}"), serde_json::json!({"uuid": uuid})).await;
     (StatusCode::ACCEPTED, axum::Json(serde_json::json!({"uuid": uuid}))).into_response()
 }
 

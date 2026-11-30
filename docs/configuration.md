@@ -337,13 +337,20 @@ voice bot. The service needs no AMI or ARI access:
   Patchbay rings the person's devices for up to 30 s (like a call group member: no forwards, no
   voicemail) with the app's number as caller (and its name, unless the person has an own contact
   for that number); when the person answers, the call goes to the service with that UUID as the
-  first frame, so the service knows which of its calls it is. Only persons, never external numbers
-  or trunks; "Persons to call" limits them further (empty: every active person; the list keeps the
-  persons, not the extensions). At most 20 calls per minute and app. Answers: `202 {"uuid": …}`
+  first frame, so the service knows which of its calls it is. "Persons to call" limits the persons
+  (empty: every active person; the list keeps the persons, not the extensions).
+- *External numbers* only with "Outbound calls" (dialling classes, like a person's; never
+  emergency) on the app page: `"to"` is then also a phone number (digits, optionally `+`), dialled
+  through the dial rules (`sub-outbound`) with the app's classes and its "Caller ID" (an own number
+  or the rule's default), so routes, trunks and channel limits apply as for a person. A number the
+  classes do not allow ends without being answered (the service gets no connection). Emergency
+  numbers are refused (also with a leading `0`). "External calls per day" (default 50, at most
+  1000) caps them within 24 hours (audit log `app.api_call_out`). Without classes the app calls
+  persons only. At most 20 calls per minute and app (persons and external numbers). Answers: `202 {"uuid": …}`
   once Asterisk took the call (the service learns about an answer by the AudioSocket connection;
   none within about 35 s means not answered or busy), `401` token/app, `400` values, `403` person
-  not allowed, `404` no such active person, `409` person on DND or the app has no valid service
-  address, `429` too many calls, `502` Asterisk refused, `503` database. Audit log: `app.api_call`.
+  not allowed, external number without classes or an emergency number, `404` no such active person, `409` person on DND or the app has no valid service
+  address, `429` too many calls (per minute or the daily limit), `502` Asterisk refused, `503` database. Audit log: `app.api_call`.
 
 **Conferences:** room PIN and moderator PIN are optional and stored in plain text (Asterisk must
 compare them; they are no PBX credentials). Give every conference reachable from an external

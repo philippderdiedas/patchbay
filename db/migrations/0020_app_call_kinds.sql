@@ -20,7 +20,8 @@ CREATE VIEW app_caller AS
         SELECT k FROM unnest(ARRAY['person', 'group', 'ivr', 'app']) k
          WHERE k IN (SELECT jsonb_array_elements_text(COALESCE(a.config -> 'kinds', '[]'::jsonb)))), '-') AS kinds,
     LEAST(GREATEST(COALESCE((a.config ->> 'daily_limit')::integer, 50), 1), 1000) AS daily_limit,
-    CASE WHEN jsonb_array_length(COALESCE(a.config -> 'target_users', '[]'::jsonb)) = 0 THEN ''
+    CASE WHEN jsonb_typeof(a.config -> 'target_users') IS DISTINCT FROM 'array' THEN ''
+         WHEN jsonb_array_length(a.config -> 'target_users') = 0 THEN ''
          -- a list whose persons are all gone must not turn into "every person"
          ELSE COALESCE(NULLIF(array_to_string(ARRAY(
              SELECT u.extension::text FROM users u

@@ -1171,7 +1171,6 @@ fn de_pairs() -> Vec<(&'static str, &'static str)> {
         ("IPv4:port of the AudioSocket service; calls to the app and calls through the API go there", "IPv4:Port des AudioSocket-Dienstes; Anrufe an die App und Anrufe über die API gehen dorthin"),
         ("optional, 4–12 digits; asked before callers are connected", "optional, 4–12 Ziffern; wird vor dem Verbinden abgefragt"),
         ("Persons to call", "Anrufbare Personen"),
-        ("extensions the API may call; empty: every person", "Nebenstellen, die die API anrufen darf; leer: alle Personen"),
         ("external numbers the API may call, through the dial rules like a person with these classes; none: internal numbers only. Never emergency numbers", "externe Nummern, die die API anrufen darf, über die Wahlregeln wie eine Person mit diesen Klassen; keine: nur interne Nummern. Nie Notrufnummern"),
         ("External calls per day", "Externe Anrufe pro Tag"),
         ("at most, within 24 hours (protects against a runaway or misused service)", "höchstens, innerhalb von 24 Stunden (Schutz vor einem außer Kontrolle geratenen oder missbrauchten Dienst)"),

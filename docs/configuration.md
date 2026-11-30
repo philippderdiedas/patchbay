@@ -331,14 +331,17 @@ call on at the site's cost within its permissions (the page warns). After 5 wron
   per day" attempts per calendar day in the site's time zone (all callers together, also refused
   numbers; Asterisk database `pbx_appday`, reset: `database deltree pbx_appday`). A number the
   classes do not allow is answered with "service not available". A caller transferred to the app
-  keeps the app's permissions, not those of the person who transferred them. With "app" ticked the
-  caller can reach other organization apps too (another dial-through asks for its own PIN).
+  keeps the app's permissions, not those of the person who transferred them.
 
 **Apps that place calls** (voice service, dial-through without prefix) share one set of
 permissions on the app page: *Internal numbers* (kinds person, call group, IVR, app; never a
 dial-through, whose permissions are its own), *Persons to call* (optional list; the list keeps the
 persons, not their extensions), *Outbound calls* (dialling classes, never emergency), *Caller ID*
-and *External calls per day*. They never use a person's or a trunk's rights.
+and *External calls per day*. They never use a person's or a trunk's rights, and a call they place
+never reaches a dial-through, however it gets there (alias, IVR option, group target). The kinds
+and the persons list apply to the number dialled: a call group, IVR or app reached that way rings
+its own members and follows its own targets (e.g. an IVR option or a group's no-answer target to
+an external number the admin set up, a person's own forwards), as for any caller.
 
 **Voice service (AudioSocket)** (organization only), for an external voice application such as a
 voice bot. The service needs no AMI or ARI access:

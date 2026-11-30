@@ -938,10 +938,11 @@ fn api_error(status: axum::http::StatusCode, msg: &str) -> Response {
 }
 
 /// POST /api/v1/apps/{id}/calls with `Authorization: Bearer <token>` and {"to": "1000", "uuid": …}:
-/// rings the person's devices (Local/<extension>@group-member, no forwards or voicemail; not when
-/// the person has DND on) for up to 30 s with the app as caller; when answered, the call goes to
-/// the app's AudioSocket service with that UUID (context app-call). Only persons (the app's list,
-/// or all), never external numbers: the service needs no AMI/ARI access. 202 {"uuid": …} once
+/// a person: rings their devices (Local/<extension>@group-member, no forwards or voicemail; not
+/// when the person has DND on); another internal number of a ticked kind: api_internal; a phone
+/// number with dialling classes: api_external. Up to 30 s with the app as caller; when answered,
+/// the call goes to the app's AudioSocket service with that UUID (context app-call). The service
+/// needs no AMI/ARI access. 202 {"uuid": …} once
 /// Asterisk took the call (Async Originate: whether it is answered, the service learns from the
 /// AudioSocket connection).
 /// The app behind a call API request: its bearer token, for an active voice service app with this
@@ -1110,7 +1111,7 @@ async fn api_external(app: &AppState, id: i32, number: i16, config: &serde_json:
     use axum::http::StatusCode;
     let digits = to.strip_prefix('+').unwrap_or(to);
     if digits.len() < 3 || digits.len() > 20 || !digits.chars().all(|c| c.is_ascii_digit()) {
-        return api_error(StatusCode::BAD_REQUEST, "to: a person's extension (4 digits) or a phone number (digits, optionally +)");
+        return api_error(StatusCode::BAD_REQUEST, "to: an internal number (4 digits) or a phone number (digits, optionally +)");
     }
     let classes = config.get("classes").and_then(|v| v.as_array()).map(|a| a.len()).unwrap_or(0);
     if classes == 0 {

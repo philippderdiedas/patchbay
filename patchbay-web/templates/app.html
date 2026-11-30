@@ -25,7 +25,7 @@
     <tr><th>{{ c.t.s("Caller name prefix") }}</th><td><input name="prefix" value="{{ a.cfg("prefix") }}" maxlength="8" class="short"> <span class="muted">{{ c.t.s("optional, shown before the caller on the members' phones") }}</span></td></tr>
     {% endif %}
     {% if a.kind == "gateway" %}
-    <tr><th>PIN</th><td><input name="pin" value="{{ a.cfg("pin") }}" pattern="[0-9]{3,12}" inputmode="numeric" class="short"> <span class="muted">{{ c.t.s("3–12 digits, asked first") }}</span>
+    <tr><th>PIN</th><td><input name="pin" value="{{ a.cfg("pin") }}" pattern="[0-9]{3,12}" inputmode="numeric" class="short"> <span class="muted">{{ c.t.s("3–12 digits, asked first; required with a prefix") }}</span>
       {% if a.cfg("pin").is_empty() %}<p class="warn">{{ c.t.s("Without a PIN every caller who reaches this app can call on – at the site's cost, limited only by the permissions below.") }}</p>{% endif %}</td></tr>
     <tr><th>{{ c.t.s("Prefix") }}</th><td><input name="target" value="{{ a.cfg("target") }}" pattern="[0-9]{1,8}" inputmode="numeric" class="short"> <span class="muted">{{ c.t.s("optional: put before the number the caller enters, e.g. 78 for a site; the dial rule for it decides the trunk. Empty: the caller dials any number with the app's own permissions below") }}</span></td></tr>
     <tr><th>{{ c.t.s("Internal numbers") }}</th><td>

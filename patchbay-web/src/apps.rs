@@ -423,11 +423,15 @@ pub async fn save(State(app): State<AppState>, u: CurrentUser, Path(id): Path<i3
             if !a.company || !u.is_admin {
                 return Err(AppError::Forbidden("Dial-throughs are organization apps.".into()));
             }
-            // PIN: the admin decides; empty lets every caller through (the page warns)
+            // PIN: the admin decides without a prefix (the page warns); with a prefix it is required,
+            // since that mode dials with a one-shot permission, without classes or daily limit
+            let t = f.target.trim();
+            if f.pin.is_empty() && !t.is_empty() {
+                return Err(AppError::BadRequest("PIN: required with a prefix (3–12 digits).".into()));
+            }
             if !f.pin.is_empty() && !(f.pin.len() >= 3 && f.pin.len() <= 12 && f.pin.chars().all(|c| c.is_ascii_digit())) {
                 return Err(AppError::BadRequest("PIN: 3–12 digits or empty.".into()));
             }
-            let t = f.target.trim();
             if !t.is_empty() {
                 if t.len() > 8 || !t.chars().all(|c| c.is_ascii_digit()) {
                     return Err(AppError::BadRequest("Prefix: 1–8 digits (e.g. 78 for a site) or empty.".into()));

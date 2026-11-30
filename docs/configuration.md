@@ -315,9 +315,9 @@ message lists the numbers, rules and forwards to change first. The call flow dia
 switched-off app target as not active.
 
 **Dial-through** (organization only), e.g. as the no-answer target of a person on a public number:
-the caller enters the PIN, then a number ending with `#`. PIN 3–12 digits or empty: the admin's
-choice, but without a PIN everybody who reaches the app can call on at the site's cost (the page
-warns). After 5 wrong PINs within 15 minutes the app is locked for 15 minutes (monitoring service
+the caller enters the PIN, then a number ending with `#`. PIN 3–12 digits; required with a prefix.
+Without a prefix it may be empty (the admin's choice), but then everybody who reaches the app can
+call on at the site's cost within its permissions (the page warns). After 5 wrong PINs within 15 minutes the app is locked for 15 minutes (monitoring service
 `PBX App PINs`, audit log `app.pin_failed`). Unlock early:
 `docker compose exec asterisk asterisk -rx "database deltree pbx_pinlock"`. Two modes:
 - *With a prefix* (1–8 digits; saving checks that a dial rule routes it): the PBX dials prefix +
@@ -327,9 +327,12 @@ warns). After 5 wrong PINs within 15 minutes the app is locked for 15 minutes (m
   kinds ticked under "Internal numbers" (person, call group, IVR, app; like a trunk rule, no
   feature codes); everything else through the dial rules with the app's "Outbound calls" classes
   (never emergency numbers), its "Caller ID" (own number or the rule's default; with neither the
-  caller's own number goes out as transit) and at most "External calls per day" attempts (also
-  refused ones, counted in the Asterisk database `pbx_appday`). A number the classes do not allow
-  is answered with "service not available".
+  caller's own number goes out as transit, which some providers refuse) and at most "External calls
+  per day" attempts per calendar day in the site's time zone (all callers together, also refused
+  numbers; Asterisk database `pbx_appday`, reset: `database deltree pbx_appday`). A number the
+  classes do not allow is answered with "service not available". A caller transferred to the app
+  keeps the app's permissions, not those of the person who transferred them. With "app" ticked the
+  caller can reach other organization apps too (another dial-through asks for its own PIN).
 
 **Voice service (AudioSocket)** (organization only), for an external voice application such as a
 voice bot. The service needs no AMI or ARI access:

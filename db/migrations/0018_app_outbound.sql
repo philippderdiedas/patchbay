@@ -15,3 +15,6 @@ CREATE VIEW app_caller AS
   WHERE a.kind = 'audiosocket' AND a.owner_user_id IS NULL AND a.enabled AND a.deleted_at IS NULL;
 GRANT SELECT ON TABLE app_caller TO asterisk;
 GRANT SELECT ON TABLE app_caller TO pbxweb;
+
+-- daily limit of external API calls: counted in the audit log (actor app:<number>)
+CREATE INDEX IF NOT EXISTS audit_log_actor_action_at ON audit_log (actor, action, at);

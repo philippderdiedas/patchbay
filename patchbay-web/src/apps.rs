@@ -1020,9 +1020,10 @@ async fn api_external(app: &AppState, id: i32, number: i16, config: &serde_json:
     if classes == 0 {
         return api_error(StatusCode::FORBIDDEN, "this app may not call external numbers (no dialling classes)");
     }
-    // emergency numbers never, also with a leading 0 (sub-outbound would correct 0112 to 112)
-    let short = digits.strip_prefix('0').unwrap_or(digits);
-    if app.cfg.emergency_numbers.iter().any(|e| e == digits || e == short) {
+    // emergency numbers never, in any form sub-outbound turns into one (0112, +49112, 0049112 …):
+    // the same normalisation as the dialplan
+    let n = crate::admin::normalise_with(to, &app.cfg.country_code, &app.cfg.emergency_numbers);
+    if app.cfg.emergency_numbers.iter().any(|e| *e == n) {
         return api_error(StatusCode::FORBIDDEN, "emergency numbers cannot be called by an app");
     }
     let limit = config.get("daily_limit").and_then(|v| v.as_i64()).unwrap_or(DEFAULT_DAILY_LIMIT);

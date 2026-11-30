@@ -344,7 +344,7 @@ voice bot. The service needs no AMI or ARI access:
   through the dial rules (`sub-outbound`) with the app's classes and its "Caller ID" (an own number
   or the rule's default), so routes, trunks and channel limits apply as for a person. A number the
   classes do not allow ends without being answered (the service gets no connection). Emergency
-  numbers are refused (also with a leading `0`). "External calls per day" (default 50, at most
+  numbers are refused (in every form, e.g. `0112`, `+49112`). "External calls per day" (default 50, at most
   1000) caps them within 24 hours (audit log `app.api_call_out`). Without classes the app calls
   persons only. At most 20 calls per minute and app (persons and external numbers). Answers: `202 {"uuid": …}`
   once Asterisk took the call (the service learns about an answer by the AudioSocket connection;

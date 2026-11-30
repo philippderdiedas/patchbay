@@ -28,6 +28,12 @@
     <tr><th>PIN</th><td><input name="pin" value="{{ a.cfg("pin") }}" pattern="[0-9]{3,8}" inputmode="numeric" class="short" required> <span class="muted">{{ c.t.s("3–8 digits, asked first") }}</span></td></tr>
     <tr><th>{{ c.t.s("Prefix") }}</th><td><input name="target" value="{{ a.cfg("target") }}" pattern="[0-9]{1,8}" inputmode="numeric" class="short" required> <span class="muted">{{ c.t.s("put before the number the caller enters, e.g. 78 for a site; the dial rule for it decides the trunk") }}</span></td></tr>
     {% endif %}
+    {% if a.kind == "audiosocket" %}
+    <tr><th>{{ c.t.s("Service address") }}</th><td><input name="target" value="{{ a.cfg("target") }}" placeholder="10.0.0.5:9093" required> <span class="muted">{{ c.t.s("IPv4:port of the AudioSocket service; calls to the app and calls through the API go there") }}</span></td></tr>
+    <tr><th>{{ c.t.s("Audio") }}</th><td><select name="codec"><option value="slin16" {% if a.cfg("codec") != "slin" %}selected{% endif %}>slin16 (16 kHz)</option><option value="slin" {% if a.cfg("codec") == "slin" %}selected{% endif %}>slin (8 kHz)</option></select></td></tr>
+    <tr><th>PIN</th><td><input name="pin" value="{{ a.cfg("pin") }}" pattern="[0-9]{4,12}" inputmode="numeric" class="short"> <span class="muted">{{ c.t.s("optional, 4–12 digits; asked before callers are connected") }}</span></td></tr>
+    <tr><th>{{ c.t.s("Persons to call") }}</th><td><input name="targets" value="{{ a.cfg("targets") }}" placeholder="1000, 1001"> <span class="muted">{{ c.t.s("extensions the API may call; empty: every person. Only persons, never external numbers") }}</span></td></tr>
+    {% endif %}
     {% if a.kind == "script" %}
     <tr><th>{{ c.t.s("Script") }}</th><td>
       <textarea name="source" class="code" rows="16" spellcheck="false" maxlength="20000" placeholder='let d = json(http_get("https://api.example.org/status"));&#10;say("The lab is " + if d.open { "open" } else { "closed" });'>{{ a.cfg("source") }}</textarea>
@@ -60,6 +66,29 @@
   <p class="muted">{{ c.t.s("Runs the saved script as if you called the app and shows what would be spoken – save first.") }}</p>
   <button type="button" data-script-test="/apps/{{ a.id }}/test">{{ c.t.s("Run test") }}</button>
   <pre class="script-out" hidden></pre>
+</div>
+{% endif %}
+{% if a.kind == "audiosocket" %}
+<div class="card" id="api">
+  <h3>{{ c.t.s("Call API") }}</h3>
+  <p class="muted">{{ c.t.s("The service starts calls to persons through Patchbay instead of AMI/ARI: when the person answers, the call is connected to the service with the UUID it sent (first AudioSocket frame).") }}</p>
+  <pre>curl -X POST {{ api_url }} \
+  -H "Authorization: Bearer &lt;token&gt;" -H "Content-Type: application/json" \
+  -d '{"to": "1000", "uuid": "&lt;uuid4&gt;"}'</pre>
+  {% if !new_token.is_empty() %}
+  <p><strong>{{ c.t.s("New token, shown only now:") }}</strong></p>
+  <pre>{{ new_token }}</pre>
+  {% endif %}
+  {% if let Some((created, used)) = token %}
+  <p>{{ c.t.s("Token created") }} {{ created }}{% if !used.is_empty() %} · {{ c.t.s("last used") }} {{ used }}{% endif %}</p>
+  <div class="row">
+    <form class="inline" method="post" action="/apps/{{ a.id }}/token" data-confirm="{{ c.t.s("Replace the token? The service needs the new one.") }}"><button>{{ c.t.s("New token") }}</button></form>
+    <form class="inline" method="post" action="/apps/{{ a.id }}/token/delete" data-confirm="{{ c.t.s("Revoke the token? The service can no longer start calls.") }}"><button class="danger">{{ c.t.s("Revoke") }}</button></form>
+  </div>
+  {% else %}
+  <p class="muted">{{ c.t.s("No token: the service cannot start calls.") }}</p>
+  <form method="post" action="/apps/{{ a.id }}/token"><button class="primary">{{ c.t.s("Create token") }}</button></form>
+  {% endif %}
 </div>
 {% endif %}
 {% if a.kind == "group" %}

@@ -15,11 +15,12 @@ use sqlx::{FromRow, PgPool};
 
 use crate::{AppError, AppState, auth::CurrentUser, db, sounds, ui::{Ctx, render}};
 
-pub const KINDS: &[&str] = &["conference", "music", "announcement", "echo", "alias", "clock", "group", "script", "gateway"];
+pub const KINDS: &[&str] = &["conference", "music", "announcement", "echo", "alias", "clock", "group", "script", "gateway", "audiosocket"];
 
 /// Kinds only admins create (organization apps), never personal apps, not even via PBX_USER_APPS:
-/// a dial-through bypasses the caller's route permissions.
-pub const COMPANY_ONLY_KINDS: &[&str] = &["gateway"];
+/// a dial-through bypasses the caller's route permissions; an AudioSocket app sends calls to an
+/// external service and may start calls through the API.
+pub const COMPANY_ONLY_KINDS: &[&str] = &["gateway", "audiosocket"];
 
 /// Kinds users get with PBX_USER_APPS=on. A new kind that can reach outside (scripts) is not
 /// added here: it has to be listed in PBX_USER_APPS explicitly.
@@ -43,6 +44,7 @@ pub fn kind_label(kind: &str) -> &'static str {
         "group" => "Call group",
         "script" => "Script",
         "gateway" => "Dial-through",
+        "audiosocket" => "Voice service (AudioSocket)",
         "custom" => "Custom app",
         _ => "App",
     }
@@ -60,6 +62,7 @@ pub fn kind_help(kind: &str) -> &'static str {
         "group" => "Rings the members' phones at the same time",
         "script" => "Runs a script that reads something out (e.g. fetched from the web)",
         "gateway" => "Asks for a PIN and a number, then dials it with a fixed prefix (e.g. another site)",
+        "audiosocket" => "Connects the call to an external voice service (AudioSocket), e.g. a voice bot",
         _ => "Own dialplan block",
     }
 }
@@ -203,6 +206,12 @@ struct AppPage {
     media: Vec<MediaOption>,
     /// kind "group": (user id, extension, name)
     members: Vec<(i32, i16, String)>,
+    /// kind "audiosocket": the API token's (created, last used), if there is one
+    token: Option<(String, String)>,
+    /// a token just created: shown once
+    new_token: String,
+    /// the app call API's URL (kind "audiosocket")
+    api_url: String,
 }
 
 pub async fn edit(State(app): State<AppState>, u: CurrentUser, Path(id): Path<i32>) -> Result<Response, AppError> {
@@ -219,7 +228,9 @@ pub async fn edit(State(app): State<AppState>, u: CurrentUser, Path(id): Path<i3
     .await
     .map_err(anyhow::Error::from)?;
     let members = if a.kind == "group" { members_of(&app.db, id).await? } else { vec![] };
-    render(AppPage { c: Ctx::new(&app, &u), a, media, members })
+    let token = if a.kind == "audiosocket" { token_info(&app.db, id).await? } else { None };
+    let api_url = format!("{}/api/v1/apps/{id}/calls", app.cfg.public_url.trim_end_matches('/'));
+    render(AppPage { c: Ctx::new(&app, &u), a, media, members, token, new_token: String::new(), api_url })
 }
 
 #[derive(Deserialize)]
@@ -247,6 +258,10 @@ pub struct AppForm {
     prefix: String,
     #[serde(default)]
     source: String,
+    #[serde(default)]
+    codec: String,
+    #[serde(default)]
+    targets: String,
 }
 
 fn pin_ok(p: &str) -> bool {
@@ -369,6 +384,21 @@ pub async fn save(State(app): State<AppState>, u: CurrentUser, Path(id): Path<i3
             }
             cfg.insert("pin".into(), f.pin.clone().into());
             cfg.insert("target".into(), t.into());
+        }
+        "audiosocket" => {
+            if !a.company || !u.is_admin {
+                return Err(AppError::Forbidden("AudioSocket apps are organization apps.".into()));
+            }
+            let t = check_audiosocket_target(&f.target).map_err(AppError::BadRequest)?;
+            if !f.pin.is_empty() && !(f.pin.len() >= 4 && f.pin.len() <= 12 && f.pin.chars().all(|c| c.is_ascii_digit())) {
+                return Err(AppError::BadRequest("PIN: 4–12 digits or empty.".into()));
+            }
+            let codec = if f.codec == "slin" { "slin" } else { "slin16" };
+            let targets = check_call_targets(&app.db, &f.targets).await?;
+            cfg.insert("target".into(), t.into());
+            cfg.insert("pin".into(), f.pin.clone().into());
+            cfg.insert("codec".into(), codec.into());
+            cfg.insert("targets".into(), targets.into());
         }
         _ => {}
     }
@@ -613,6 +643,7 @@ pub async fn company_create(State(app): State<AppState>, crate::auth::Admin(u): 
         "conference" => serde_json::json!({"max_members": 50}),
         "announcement" => serde_json::json!({"repeat": 1}),
         "group" => serde_json::json!({"ring_s": 30}),
+        "audiosocket" => serde_json::json!({"codec": "slin16"}),
         _ => serde_json::json!({}),
     };
     let id: i32 = sqlx::query_scalar("INSERT INTO apps (owner_user_id, number, name, kind, config) VALUES (NULL, $1, $2, $3, $4) RETURNING id")
@@ -705,6 +736,212 @@ pub async fn leave(State(app): State<AppState>, u: CurrentUser, Path(id): Path<i
     Ok(Redirect::to("/#groups").into_response())
 }
 
+// --- AudioSocket apps: target, call API ----------------------------------------------------------
+
+/// The AudioSocket service's address: IPv4:port (it goes into the Dial string), no wildcard,
+/// broadcast or multicast address, no port 0.
+pub fn check_audiosocket_target(s: &str) -> Result<String, String> {
+    let s = s.trim();
+    let addr: std::net::SocketAddrV4 = s.parse().map_err(|_| "Service address: IPv4:port, e.g. 10.0.0.5:9093.".to_string())?;
+    let ip = addr.ip();
+    if ip.is_unspecified() || ip.is_broadcast() || ip.is_multicast() || addr.port() == 0 {
+        return Err("Service address: a single host and a port (not 0.0.0.0, broadcast or multicast).".into());
+    }
+    Ok(addr.to_string())
+}
+
+/// Persons the API may call: extensions separated by commas or spaces, each an active person;
+/// empty = every active person. Returns them as "1000,1001".
+async fn check_call_targets(db: &PgPool, s: &str) -> Result<String, AppError> {
+    let mut out: Vec<String> = vec![];
+    for t in s.split(|c: char| c == ',' || c.is_whitespace()).filter(|t| !t.is_empty()) {
+        if t.len() != 4 || !t.chars().all(|c| c.is_ascii_digit()) || t.starts_with('0') {
+            return Err(AppError::BadRequest(format!("Persons to call: {t} is no extension (4 digits).")));
+        }
+        let ok: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM users WHERE extension::text = $1 AND deleted_at IS NULL)")
+            .bind(t)
+            .fetch_one(db)
+            .await
+            .map_err(anyhow::Error::from)?;
+        if !ok {
+            return Err(AppError::BadRequest(format!("Persons to call: {t} is no person.")));
+        }
+        if !out.iter().any(|o| o == t) {
+            out.push(t.to_string());
+        }
+    }
+    Ok(out.join(","))
+}
+
+/// "8-4-4-4-12" hex digits: the service's correlation id, which goes into the Dial string and comes
+/// back as the first AudioSocket frame
+pub fn valid_uuid(s: &str) -> bool {
+    s.len() == 36
+        && s.char_indices().all(|(i, c)| if matches!(i, 8 | 13 | 18 | 23) { c == '-' } else { c.is_ascii_hexdigit() })
+}
+
+fn sha256_hex(s: &str) -> String {
+    use sha2::Digest;
+    hex::encode(sha2::Sha256::digest(s.as_bytes()))
+}
+
+/// (created, last used) of the app's API token, formatted for the page
+async fn token_info(db: &PgPool, app_id: i32) -> Result<Option<(String, String)>, AppError> {
+    Ok(sqlx::query_as(
+        "SELECT to_char(created_at, 'YYYY-MM-DD HH24:MI'), COALESCE(to_char(last_used_at, 'YYYY-MM-DD HH24:MI'), '') FROM app_api_tokens WHERE app_id = $1",
+    )
+    .bind(app_id)
+    .fetch_optional(db)
+    .await
+    .map_err(anyhow::Error::from)?)
+}
+
+async fn audiosocket_app(app: &AppState, u: &CurrentUser, id: i32) -> Result<AppRow, AppError> {
+    let a = own_app(&app.db, u, id).await?;
+    if a.kind != "audiosocket" || !a.company || !u.is_admin {
+        return Err(AppError::NotFound);
+    }
+    Ok(a)
+}
+
+/// POST /apps/{id}/token: a new API token (replaces the old one), shown once on the page.
+pub async fn token_create(State(app): State<AppState>, crate::auth::Admin(u): crate::auth::Admin, Path(id): Path<i32>) -> Result<Response, AppError> {
+    let a = audiosocket_app(&app, &u, id).await?;
+    let token = format!("pbxapp_{}", hex::encode(rand::Rng::r#gen::<[u8; 32]>(&mut rand::rngs::OsRng)));
+    sqlx::query(
+        "INSERT INTO app_api_tokens (app_id, token_sha256) VALUES ($1, $2)
+         ON CONFLICT (app_id) DO UPDATE SET token_sha256 = EXCLUDED.token_sha256, created_at = now(), last_used_at = NULL",
+    )
+    .bind(id)
+    .bind(sha256_hex(&token))
+    .execute(&app.db)
+    .await
+    .map_err(anyhow::Error::from)?;
+    db::audit(&app.db, &u.session.sub, "app.token_create", &format!("app:{}", a.number), serde_json::json!({})).await?;
+    let token_row = token_info(&app.db, id).await?;
+    let api_url = format!("{}/api/v1/apps/{id}/calls", app.cfg.public_url.trim_end_matches('/'));
+    render(AppPage { c: Ctx::new(&app, &u), a, media: vec![], members: vec![], token: token_row, new_token: token, api_url })
+}
+
+/// POST /apps/{id}/token/delete: revokes the API token.
+pub async fn token_delete(State(app): State<AppState>, crate::auth::Admin(u): crate::auth::Admin, Path(id): Path<i32>) -> Result<Response, AppError> {
+    let a = audiosocket_app(&app, &u, id).await?;
+    sqlx::query("DELETE FROM app_api_tokens WHERE app_id = $1").bind(id).execute(&app.db).await.map_err(anyhow::Error::from)?;
+    db::audit(&app.db, &u.session.sub, "app.token_delete", &format!("app:{}", a.number), serde_json::json!({})).await?;
+    Ok(Redirect::to(&format!("/apps/{id}#api")).into_response())
+}
+
+/// API calls per app and minute (a service gone wild must not ring everybody's phones in a loop)
+const API_CALLS_PER_MINUTE: usize = 20;
+static API_CALLS: std::sync::Mutex<Option<std::collections::HashMap<i32, Vec<std::time::Instant>>>> = std::sync::Mutex::new(None);
+
+fn api_rate_ok(app_id: i32) -> bool {
+    let now = std::time::Instant::now();
+    let mut g = API_CALLS.lock().unwrap();
+    let m = g.get_or_insert_with(Default::default);
+    let v = m.entry(app_id).or_default();
+    v.retain(|t| now.duration_since(*t) < std::time::Duration::from_secs(60));
+    if v.len() >= API_CALLS_PER_MINUTE {
+        return false;
+    }
+    v.push(now);
+    true
+}
+
+#[derive(Deserialize)]
+pub struct ApiCall {
+    to: String,
+    uuid: String,
+}
+
+fn api_error(status: axum::http::StatusCode, msg: &str) -> Response {
+    (status, axum::Json(serde_json::json!({"error": msg}))).into_response()
+}
+
+/// POST /api/v1/apps/{id}/calls with `Authorization: Bearer <token>` and {"to": "1000", "uuid": …}:
+/// rings the person's devices (Local/<extension>@group-member, no forwards or voicemail) with the
+/// app as caller; when answered, the call goes to the app's AudioSocket service with that UUID
+/// (context app-call). Only persons (the app's list, or all), never external numbers: the service
+/// needs no AMI/ARI access. 202 {"uuid": …} once Asterisk accepted the call.
+pub async fn api_call(State(app): State<AppState>, Path(id): Path<i32>, headers: axum::http::HeaderMap, body: axum::body::Bytes) -> Response {
+    use axum::http::StatusCode;
+    let token = headers.get(axum::http::header::AUTHORIZATION).and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer ")).map(str::trim).unwrap_or("");
+    if token.is_empty() {
+        return api_error(StatusCode::UNAUTHORIZED, "token missing");
+    }
+    let row: Result<Option<(i16, String, serde_json::Value)>, _> = sqlx::query_as(
+        "SELECT a.number, a.name, a.config FROM app_api_tokens t JOIN apps a ON a.id = t.app_id
+         WHERE t.app_id = $1 AND t.token_sha256 = $2 AND a.kind = 'audiosocket' AND a.owner_user_id IS NULL
+           AND a.enabled AND a.deleted_at IS NULL",
+    )
+    .bind(id)
+    .bind(sha256_hex(token))
+    .fetch_optional(&app.db)
+    .await;
+    let (number, name, config) = match row {
+        Ok(Some(r)) => r,
+        Ok(None) => {
+            tracing::warn!("app call API: wrong token or app {id} not active");
+            return api_error(StatusCode::UNAUTHORIZED, "wrong token, or the app is not active");
+        }
+        Err(e) => {
+            tracing::warn!("app call API: {e:#}");
+            return api_error(StatusCode::SERVICE_UNAVAILABLE, "database");
+        }
+    };
+    let Ok(f) = serde_json::from_slice::<ApiCall>(&body) else {
+        return api_error(StatusCode::BAD_REQUEST, "body: {\"to\": \"<extension>\", \"uuid\": \"<uuid>\"}");
+    };
+    let to = f.to.trim();
+    if to.len() != 4 || !to.chars().all(|c| c.is_ascii_digit()) || to.starts_with('0') {
+        return api_error(StatusCode::BAD_REQUEST, "to: a person's extension (4 digits)");
+    }
+    let uuid = f.uuid.trim().to_ascii_lowercase();
+    if !valid_uuid(&uuid) {
+        return api_error(StatusCode::BAD_REQUEST, "uuid: 8-4-4-4-12 hex digits");
+    }
+    let s = |k: &str| config.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let allowed = s("targets");
+    if !allowed.is_empty() && !allowed.split(',').any(|t| t == to) {
+        return api_error(StatusCode::FORBIDDEN, "this app may not call that extension");
+    }
+    let Ok(target) = check_audiosocket_target(&s("target")) else {
+        return api_error(StatusCode::CONFLICT, "the app has no valid service address");
+    };
+    let person: Result<bool, _> = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM users WHERE extension::text = $1 AND enabled AND deleted_at IS NULL)")
+        .bind(to)
+        .fetch_one(&app.db)
+        .await;
+    match person {
+        Ok(true) => {}
+        Ok(false) => return api_error(StatusCode::NOT_FOUND, "no active person with that extension"),
+        Err(e) => {
+            tracing::warn!("app call API: {e:#}");
+            return api_error(StatusCode::SERVICE_UNAVAILABLE, "database");
+        }
+    }
+    if !api_rate_ok(id) {
+        return api_error(StatusCode::TOO_MANY_REQUESTS, "too many calls, at most 20 per minute");
+    }
+    let codec = if s("codec") == "slin" { "slin" } else { "slin16" };
+    let clean_name: String = name.chars().filter(|c| !matches!(c, '"' | '\r' | '\n' | ',' | '<' | '>' | '\\')).collect();
+    let callerid = format!("\"{clean_name}\" <{number}>");
+    let channel = format!("Local/{to}@group-member");
+    let vars = [("PBX_APP_TARGET", target.as_str()), ("PBX_APP_UUID", uuid.as_str()), ("PBX_APP_AUDIO", codec)];
+    if let Err(e) = crate::ami::originate(&channel, "app-call", "s", &callerid, &vars).await {
+        tracing::warn!("app call API: app {number} → {to}: {e:#}");
+        return api_error(StatusCode::BAD_GATEWAY, "Asterisk did not accept the call");
+    }
+    let _ = sqlx::query("UPDATE app_api_tokens SET last_used_at = now() WHERE app_id = $1").bind(id).execute(&app.db).await;
+    let _ = db::audit(&app.db, &format!("app:{number}"), "app.api_call", &format!("user:{to}"), serde_json::json!({"uuid": uuid})).await;
+    (StatusCode::ACCEPTED, axum::Json(serde_json::json!({"uuid": uuid}))).into_response()
+}
+
+/// The app call API (no browser, no session: authenticated by the app's token).
+pub fn api_router() -> axum::Router<AppState> {
+    axum::Router::new().route("/api/v1/apps/{id}/calls", axum::routing::post(api_call).layer(axum::extract::DefaultBodyLimit::max(4096)))
+}
+
 // --- Script apps -------------------------------------------------------------------------------
 
 /// Runs the script of an app and speaks its output: Playback paths, or an error message.
@@ -783,7 +1020,8 @@ async fn internal_script(State(app): State<AppState>, axum::Form(f): axum::Form<
 #[derive(Deserialize)]
 struct PinFail {
     id: i32,
-    /// "gateway" (dial-through PIN), "conference" (room PIN), "moderator" (moderator PIN via *0)
+    /// "gateway" (dial-through PIN), "conference" (room PIN), "moderator" (moderator PIN via *0),
+    /// "audiosocket" (AudioSocket app PIN)
     what: String,
     #[serde(default)]
     caller: String,
@@ -819,4 +1057,35 @@ pub fn internal_router(app: AppState) -> axum::Router {
         .route("/internal/app/script", axum::routing::post(internal_script))
         .route("/internal/app/pinfail", axum::routing::post(internal_pinfail))
         .with_state(app)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn audiosocket_targets() {
+        assert_eq!(check_audiosocket_target(" 10.206.99.60:9093 ").as_deref(), Ok("10.206.99.60:9093"));
+        for bad in ["0.0.0.0:9093", "10.0.0.1:0", "255.255.255.255:1", "224.0.0.1:9093", "10.0.0.1", "host:9093", "[::1]:9093", "10.0.0.1:9093/x", "10.0.0.1:9093&IAX2/x"] {
+            assert!(check_audiosocket_target(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn uuids() {
+        assert!(valid_uuid("3f2b6a1c-9d4e-4f6a-8b2c-1a2b3c4d5e6f"));
+        assert!(valid_uuid("3F2B6A1C-9D4E-4F6A-8B2C-1A2B3C4D5E6F"));
+        for bad in ["", "3f2b6a1c9d4e4f6a8b2c1a2b3c4d5e6f", "3f2b6a1c-9d4e-4f6a-8b2c-1a2b3c4d5e6", "3f2b6a1c-9d4e-4f6a-8b2c-1a2b3c4d5e6g", "3f2b6a1c-9d4e-4f6a-8b2c/1a2b3c4d5e6f", "3f2b6a1c-9d4e-4f6a-8b2c-1a2b3c4d5e6f)"] {
+            assert!(!valid_uuid(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn rate_limit() {
+        for _ in 0..API_CALLS_PER_MINUTE {
+            assert!(api_rate_ok(-7));
+        }
+        assert!(!api_rate_ok(-7));
+        assert!(api_rate_ok(-8));
+    }
 }

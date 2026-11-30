@@ -53,7 +53,7 @@ All state lives in one directory (`$PBX_DIR`, default `./pbx`) plus the PostgreS
 | Channel | Direction | Used for |
 |---|---|---|
 | ODBC (role `asterisk`) | Asterisk → PostgreSQL | PJSIP realtime (devices), `func_odbc` lookups (numbers, targets, routes, permissions), MOH and queue realtime, CDR insert |
-| AMI (user `pbxweb`, 127.0.0.1) | both | events for call tracking and failed SIP logins; actions: originate (click-to-call, ring test, pickup), hangup, blind transfer, mute, astdb, sorcery cache expiry, reloads, status queries |
+| AMI (user `pbxweb`, 127.0.0.1) | both | events for call tracking and failed SIP logins; actions: originate (click-to-call, ring test, pickup, app call API), hangup, blind transfer, mute, astdb, sorcery cache expiry, reloads, status queries |
 | ARI | patchbay-web → Asterisk | MWI state only (`res_mwi_external`) |
 | Internal webhooks (`127.0.0.1:8081`) | Asterisk → patchbay-web | `CURL` from the dialplan: new voicemail, voicemail list/actions for `*97`, DND and forward feature codes, script apps, wrong app PINs |
 | Generated files (`$PBX_DIR/generated`) | patchbay-web → Asterisk | `pjsip_trunks.conf`, `iax_peers.conf` (trunks), `hints.conf` (busy lamps), `extensions_custom.conf` (custom dialplan apps) |
@@ -271,6 +271,7 @@ used by the dialplan: `route_for`, `route_trunk_order`, `may_dial`, `time_profil
 | Forwards | Self-service forwards to external numbers are re-checked on every call; admin targets are a one-shot permission for exactly that number. |
 | Emergency calls | Always allowed from own devices, no channel limit, leading `0` corrected, the rule's trunk order (no preference by the caller's number). If the database gives no rule, or no trunk of the rule takes the call, the dialplan dials `PBX_EMERGENCY_TRUNK` (unless already tried). **Control-centre callback:** the dialplan remembers trunk and caller (astdb `pbx_sos/<trunk>`) for the trunk actually used and for the trunk that owns the number shown (the control centre calls that number back); an attempt that does not take the call puts the previous records back, unless a concurrent emergency call has written its own since; for 30 minutes any call arriving on that trunk in DID mode (and not on the admin blocklist) first rings the emergency caller's devices for 25 s (past DND and forwards, caller name "SOS …") – the control centre calls back from numbers we cannot know. |
 | PIN brute force | App PINs (dial-through, conference) are counted per app across calls in the astdb: the 5th wrong dial-through PIN in 15 minutes locks the app for 15 minutes (every PIN is then wrong, no hint to the caller). Conference rooms are never locked (anyone could lock colleagues out). Failures are logged, audited and exposed in monitoring; counting works without patchbay-web. Local web logins: 5 failures lock the login name (growing), 20 per IP lock the IP; unknown names cost the same time. |
+| App call API | Bearer token per voice service app (32 random bytes, stored as SHA-256, shown once); only that app's calls, only active persons (optionally a list), never external numbers or trunks; values checked before they reach the dial string (extension 4 digits, UUID 8-4-4-4-12 hex, service address IPv4:port); 20 calls per minute and app; audit log `app.api_call`. Outside the CSRF check (no browser, no session). External services get this instead of AMI/ARI users, which reach every channel. |
 | Script apps | Rhai without modules or `eval`, limits on operations, sizes, call depth and 10 s run time; the only way out is `http_get` (GET, 3 per run, size and time limits, no redirects), with the address checked after DNS resolution and connected to directly; internal networks only when listed in `PBX_SCRIPT_HTTP_ALLOW`. Script apps are never part of the default user app kinds. |
 | Custom dialplan apps | Admins only; the `strict` guard (allowlist of applications, functions, jump targets) catches mistakes but is not a security boundary. |
 | Web UI | Encrypted session cookie (`Secure`, `HttpOnly`, `SameSite=Lax`). **CSRF:** every non-GET request must carry `Origin` = `PBX_PUBLIC_URL` (or no `Origin` and `Sec-Fetch-Site` same-origin); SameSite alone would trust sibling hosts of the same domain. Absolute URLs are built from `PBX_PUBLIC_URL`, never from `Host`/`X-Forwarded-*`. Chat callbacks (`/bot/…`) are outside the origin check and authenticated by token or HMAC signature. |
@@ -348,13 +349,16 @@ inbound rule, a forward or a no-answer rule. The dialplan branch is `sub-app`; s
 | Script | a Rhai script produces text spoken through a Wyoming TTS server (`PBX_TTS`); test run on the app page |
 | Alias | forwards to another internal number (internal only, at most 3 hops) |
 | Dial-through (`gateway`) | PIN, then a number ending with `#`; dials fixed prefix + number through `sub-outbound` with a one-shot permission for exactly that number |
+| Voice service (`audiosocket`) | optional PIN, then the call goes as an AudioSocket stream (new UUID) to an external service (IPv4:port, slin16/slin). The service starts calls to persons only through the call API (`POST /api/v1/apps/<id>/calls`, app token): patchbay-web checks token, person and values and originates `Local/<ext>@group-member`; when answered, context `app-call` connects to the service with the UUID it sent |
 
 **Organization and personal apps.** Admins create organization apps (number range
 `PBX_NUMBERS_COMPANY`, all kinds). Persons with phone permission create personal apps
 (`PBX_NUMBERS_APP`) when `PBX_USER_APPS` allows the kind. Apps inherit reachability, not their
 owner's rights: no app can dial out, except the dial-through, which is therefore organization-only
 (`apps::COMPANY_ONLY_KINDS`; `app_dialplan` never activates a personal one) – whoever knows its PIN
-dials anything behind its prefix, so the prefix should be narrow (e.g. a site prefix). Only
+dials anything behind its prefix, so the prefix should be narrow (e.g. a site prefix). The voice
+service (AudioSocket) is organization-only as well: it sends calls to an external host, and its
+token starts calls (persons only). Only
 organization apps can be call targets, because a personal app could be changed or deleted by its
 owner at any time.
 

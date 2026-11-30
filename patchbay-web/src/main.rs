@@ -398,6 +398,8 @@ async fn main() -> Result<()> {
         .route("/apps/{id}/members", post(apps::member_add))
         .route("/apps/{id}/test", post(apps::script_test))
         .route("/apps/{id}/members/{uid}/delete", post(apps::member_remove))
+        .route("/apps/{id}/token", post(apps::token_create))
+        .route("/apps/{id}/token/delete", post(apps::token_delete))
         .route("/me/app-groups/{id}/leave", post(apps::leave))
         .route("/media", get(apps::media).post(apps::media_upload).layer(sounds::upload_limit()))
         .route("/media/{id}/preview", get(apps::media_preview))
@@ -537,6 +539,8 @@ async fn main() -> Result<()> {
         .layer(axum::middleware::from_fn_with_state(state.clone(), same_origin))
         // callbacks from the chat server: no browser origin, authenticated by token/signature
         .merge(bot::router())
+        // app call API (AudioSocket apps): no browser, authenticated by the app's token
+        .merge(apps::api_router())
         .with_state(state);
 
     let addr: SocketAddr = cfg.listen.parse().with_context(|| format!("PBX_LISTEN={}: expected address:port", cfg.listen))?;

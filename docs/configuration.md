@@ -298,14 +298,15 @@ appear in the audit log with the actor `automation:cli`.
 ## Apps
 
 Apps are internal numbers without hardware: conference, music, announcement, echo, speaking clock,
-call group, script, alias and dial-through ([architecture](architecture.md#7-apps)).
+call group, script, alias, dial-through and voice service (AudioSocket)
+([architecture](architecture.md#7-apps)).
 
 **Who creates them.** Admins create *organization apps* under Admin → Apps (number range
 `PBX_NUMBERS_COMPANY`, every kind) and custom dialplan apps. Persons with phone access create
 *personal apps* on their start page (range `PBX_NUMBERS_APP`, at most `PBX_APPS_PER_USER`) of the
 kinds `PBX_USER_APPS` allows: `true` = the safe kinds (no script, no dial-through), `false` = none,
 or an explicit list. `script` must be listed explicitly; organization-only kinds (`gateway`,
-dial-through) in the list are a startup error. Personal apps of a kind that is no longer allowed
+dial-through; `audiosocket`, voice service) in the list are a startup error. Personal apps of a kind that is no longer allowed
 stop working, are marked on the start page and can only be deleted.
 
 **Apps as call targets.** The target selectors of own numbers (DIDs), trunk inbound rules, forwards
@@ -320,6 +321,27 @@ narrowly (e.g. another site's prefix, never `0`): whoever knows the PIN can dial
 After 5 wrong PINs within 15 minutes the app is locked for 15 minutes (shown in monitoring, service
 `PBX App PINs`, and in the audit log as `app.pin_failed`). Unlock early:
 `docker compose exec asterisk asterisk -rx "database deltree pbx_pinlock"`.
+
+**Voice service (AudioSocket)** (organization only), for an external voice application such as a
+voice bot. The service needs no AMI or ARI access:
+- *Calls to the app's number* go to the service as an AudioSocket stream (audio, DTMF, hangup) at
+  its address (IPv4:port, e.g. `10.206.99.60:9093`) with a new UUID as the first frame; audio
+  slin16 (16 kHz) or slin (8 kHz). Optional PIN (4–12 digits, ending with `#`) before connecting,
+  counted and locked like a dial-through's.
+- *Calls from the service* (Call API on the app page): with the app's token (created there, shown
+  once, stored as a hash) the service asks Patchbay to call a person:
+  ```
+  curl -X POST https://<pbx>/api/v1/apps/<id>/calls -H "Authorization: Bearer <token>" \
+    -H "Content-Type: application/json" -d '{"to": "1000", "uuid": "<uuid4>"}'
+  ```
+  Patchbay rings the person's devices (like a call group member: no forwards, no voicemail) with
+  the app's number and name as caller; when the person answers, the call goes to the service with
+  that UUID as the first frame, so the service knows which of its calls it is. Only persons, never
+  external numbers or trunks; "Persons to call" limits them further (empty: every active person).
+  At most 20 calls per minute and app. Answers: `202 {"uuid": …}` once Asterisk took the call (the
+  service learns about an answer by the AudioSocket connection; no connection within its own
+  timeout means not answered), `401` token/app, `400` values, `403` person not allowed, `404` no
+  such active person, `429` too many calls, `502` Asterisk refused. Audit log: `app.api_call`.
 
 **Conferences:** room PIN and moderator PIN are optional and stored in plain text (Asterisk must
 compare them; they are no PBX credentials). Give every conference reachable from an external
@@ -521,11 +543,14 @@ permit = 127.0.0.1/32
 **ARI from another host** (`PBX_ARI_TLS=ip:port`): Asterisk then also listens with HTTPS (TLS,
 `keys/voip.crt`) on that address, e.g. for a voice application on another host that controls calls
 via ARI (WebSocket `wss://<host>:8089/ari/events?app=<name>` with HTTP Basic or `api_key=user:pw`).
-Its user goes into `ari.d` (`[relay]` / `type = user` / `password = …`). The port carries all of
+Its user goes into `ari.d` (`[myapp]` / `type = user` / `password = …`). The port carries all of
 ARI, for every ARI user (also Patchbay's own `pbxweb`), and an ARI user can start calls past
 Patchbay's dialling permissions and change Asterisk's configuration: Asterisk's HTTP server has no
 IP access list, so allow the port only from that one host in the host firewall. One address of
-this host, not `0.0.0.0`. patchbay-web keeps using `127.0.0.1:8088`.
+this host, not `0.0.0.0`. patchbay-web keeps using `127.0.0.1:8088`. **ARI and AMI users are for
+trusted extensions only**: they reach every channel, every trunk included. An external service
+that only needs to talk to callers and call persons uses a voice service app (AudioSocket, see
+Apps) with its call API instead.
 AudioSocket sends 8 kHz PCM and DTMF with `AudioSocket()`; other codecs (e.g. 16 kHz) through the
 channel driver (`Dial(AudioSocket/…)`).
 

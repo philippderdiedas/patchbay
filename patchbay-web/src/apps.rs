@@ -299,12 +299,17 @@ pub struct AppForm {
     kinds: Vec<String>,
 }
 
-/// Internal kinds a dial-through without prefix may call (4-digit numbers), as in trunk rules
-pub const GATEWAY_KINDS: &[&str] = &["person", "group", "ivr", "app"];
+/// Internal kinds an app that places calls may reach (4-digit numbers), as in trunk rules
+pub const CALL_KINDS: &[&str] = &["person", "group", "ivr", "app"];
 
 /// Outbound permissions of an app that calls on (voice service, dial-through without prefix):
 /// existing classes only (never emergency), caller ID an own number, external calls per day.
 async fn outbound_cfg(db: &PgPool, f: &AppForm, cfg: &mut serde_json::Map<String, serde_json::Value>) -> Result<(), AppError> {
+    let kinds: Vec<&str> = CALL_KINDS.iter().copied().filter(|k| f.kinds.iter().any(|x| x == k)).collect();
+    cfg.insert("kinds".into(), kinds.into());
+    let (targets, target_ids) = check_call_targets(db, &f.targets).await?;
+    cfg.insert("targets".into(), targets.into());
+    cfg.insert("target_users".into(), target_ids.into());
     let known: Vec<String> = sqlx::query_scalar("SELECT key FROM route_classes WHERE key <> 'emergency'").fetch_all(db).await.map_err(anyhow::Error::from)?;
     let classes: Vec<String> = f.classes.iter().filter(|c| known.contains(c)).cloned().collect();
     let did: Option<i32> = f.outbound_did_id.parse().ok();
@@ -449,8 +454,6 @@ pub async fn save(State(app): State<AppState>, u: CurrentUser, Path(id): Path<i3
             cfg.insert("pin".into(), f.pin.clone().into());
             cfg.insert("target".into(), t.into());
             // without a prefix: the app's own permissions
-            let kinds: Vec<&str> = GATEWAY_KINDS.iter().copied().filter(|k| f.kinds.iter().any(|x| x == k)).collect();
-            cfg.insert("kinds".into(), kinds.into());
             outbound_cfg(&app.db, &f, &mut cfg).await?;
         }
         "audiosocket" => {
@@ -462,12 +465,9 @@ pub async fn save(State(app): State<AppState>, u: CurrentUser, Path(id): Path<i3
                 return Err(AppError::BadRequest("PIN: 4–12 digits or empty.".into()));
             }
             let codec = if f.codec == "slin" { "slin" } else { "slin16" };
-            let (targets, target_ids) = check_call_targets(&app.db, &f.targets).await?;
             cfg.insert("target".into(), t.into());
             cfg.insert("pin".into(), f.pin.clone().into());
             cfg.insert("codec".into(), codec.into());
-            cfg.insert("targets".into(), targets.into());
-            cfg.insert("target_users".into(), target_ids.into());
             outbound_cfg(&app.db, &f, &mut cfg).await?;
         }
         _ => {}
@@ -713,7 +713,7 @@ pub async fn company_create(State(app): State<AppState>, crate::auth::Admin(u): 
         "conference" => serde_json::json!({"max_members": 50}),
         "announcement" => serde_json::json!({"repeat": 1}),
         "group" => serde_json::json!({"ring_s": 30}),
-        "audiosocket" => serde_json::json!({"codec": "slin16"}),
+        "audiosocket" => serde_json::json!({"codec": "slin16", "kinds": ["person"]}),
         "gateway" => serde_json::json!({"kinds": ["person", "group"]}),
         _ => serde_json::json!({}),
     };
@@ -1002,9 +1002,33 @@ pub async fn api_call(State(app): State<AppState>, Path(id): Path<i32>, headers:
     if uuid_taken(&uuid, id) {
         return api_error(StatusCode::CONFLICT, "uuid already used by another call");
     }
-    let is_person = to.len() == 4 && to.chars().all(|c| c.is_ascii_digit()) && !to.starts_with('0');
-    if !is_person {
+    let internal = to.len() == 4 && to.chars().all(|c| c.is_ascii_digit()) && !to.starts_with('0');
+    if !internal {
         return api_external(&app, id, number, &config, to, &uuid, &target, codec, &callerid).await;
+    }
+    // 4 digits: what the number is (number registry) and whether the app may reach that kind
+    let kinds: Vec<String> = config.get("kinds").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect()).unwrap_or_default();
+    let nk: Result<Option<String>, _> = sqlx::query_scalar("SELECT kind FROM numbers WHERE number::text = $1").bind(to).fetch_optional(&app.db).await;
+    let nk = match nk {
+        Ok(Some(k)) => k,
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "no such internal number"),
+        Err(e) => {
+            tracing::warn!("app call API: {e:#}");
+            return api_error(StatusCode::SERVICE_UNAVAILABLE, "database");
+        }
+    };
+    let kind = match nk.as_str() {
+        "person" => "person",
+        "group" => "group",
+        "ivr" => "ivr",
+        "app" | "company_app" | "custom_app" => "app",
+        _ => "",
+    };
+    if kind.is_empty() || !kinds.iter().any(|k| k == kind) {
+        return api_error(StatusCode::FORBIDDEN, "this app may not call that kind of number");
+    }
+    if kind != "person" {
+        return api_internal(&app, id, number, to, &nk, &uuid, &target, codec, &callerid).await;
     }
     // an active person with phone permission (as a call to the extension would need)
     let person: Result<Option<(i32, bool)>, _> =
@@ -1040,6 +1064,41 @@ pub async fn api_call(State(app): State<AppState>, Path(id): Path<i32>, headers:
     let _ = sqlx::query("UPDATE app_api_tokens SET last_used_at = now() WHERE app_id = $1").bind(id).execute(&app.db).await;
     let _ = db::audit(&app.db, &format!("app:{number}"), "app.api_call", &format!("user:{to}"), serde_json::json!({"uuid": uuid})).await;
     remember_call(&uuid, CallInfo::outbound(id, to));
+    (StatusCode::ACCEPTED, axum::Json(serde_json::json!({"uuid": uuid}))).into_response()
+}
+
+/// Call group, IVR or app from the call API: Local/<number>@app-call-int through sub-internal with
+/// the app's kinds; never a dial-through (its permissions are not this app's).
+#[allow(clippy::too_many_arguments)]
+async fn api_internal(app: &AppState, id: i32, number: i16, to: &str, nk: &str, uuid: &str, target: &str, codec: &str, callerid: &str) -> Response {
+    use axum::http::StatusCode;
+    if nk == "company_app" || nk == "app" {
+        let gw: Result<bool, _> = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM apps WHERE number::text = $1 AND kind = 'gateway' AND deleted_at IS NULL)")
+            .bind(to)
+            .fetch_one(&app.db)
+            .await;
+        match gw {
+            Ok(false) => {}
+            Ok(true) => return api_error(StatusCode::FORBIDDEN, "a dial-through cannot be called by an app"),
+            Err(e) => {
+                tracing::warn!("app call API: {e:#}");
+                return api_error(StatusCode::SERVICE_UNAVAILABLE, "database");
+            }
+        }
+    }
+    if !api_rate_ok(id) {
+        return api_error(StatusCode::TOO_MANY_REQUESTS, "too many calls, at most 20 per minute");
+    }
+    let id_s = id.to_string();
+    let channel = format!("Local/{to}@app-call-int");
+    let vars = [("PBX_APP_ID", id_s.as_str()), ("PBX_APP_TARGET", target), ("PBX_APP_UUID", uuid), ("PBX_APP_AUDIO", codec)];
+    if let Err(e) = crate::ami::originate(&channel, "app-call", "s", callerid, &vars).await {
+        tracing::warn!("app call API: app {number} → {to}: {e:#}");
+        return api_error(StatusCode::BAD_GATEWAY, "Asterisk did not accept the call");
+    }
+    let _ = sqlx::query("UPDATE app_api_tokens SET last_used_at = now() WHERE app_id = $1").bind(id).execute(&app.db).await;
+    let _ = db::audit(&app.db, &format!("app:{number}"), "app.api_call", &format!("number:{to}"), serde_json::json!({"uuid": uuid})).await;
+    remember_call(uuid, CallInfo::outbound(id, to));
     (StatusCode::ACCEPTED, axum::Json(serde_json::json!({"uuid": uuid}))).into_response()
 }
 

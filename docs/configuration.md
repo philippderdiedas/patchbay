@@ -334,6 +334,12 @@ call on at the site's cost within its permissions (the page warns). After 5 wron
   keeps the app's permissions, not those of the person who transferred them. With "app" ticked the
   caller can reach other organization apps too (another dial-through asks for its own PIN).
 
+**Apps that place calls** (voice service, dial-through without prefix) share one set of
+permissions on the app page: *Internal numbers* (kinds person, call group, IVR, app; never a
+dial-through, whose permissions are its own), *Persons to call* (optional list; the list keeps the
+persons, not their extensions), *Outbound calls* (dialling classes, never emergency), *Caller ID*
+and *External calls per day*. They never use a person's or a trunk's rights.
+
 **Voice service (AudioSocket)** (organization only), for an external voice application such as a
 voice bot. The service needs no AMI or ARI access:
 - *Calls to the app's number* go to the service as an AudioSocket stream (audio, DTMF, hangup) at
@@ -349,8 +355,10 @@ voice bot. The service needs no AMI or ARI access:
   Patchbay rings the person's devices for up to 30 s (like a call group member: no forwards, no
   voicemail) with the app's number as caller (and its name, unless the person has an own contact
   for that number); when the person answers, the call goes to the service with that UUID as the
-  first frame, so the service knows which of its calls it is. "Persons to call" limits the persons
-  (empty: every active person; the list keeps the persons, not the extensions).
+  first frame, so the service knows which of its calls it is. Other internal numbers (call group,
+  IVR, app such as a conference room) when ticked under "Internal numbers": through the normal
+  internal routing; a conference or IVR answers at once, so the service is connected to it (a room
+  PIN it enters by DTMF). Never a dial-through.
 - *Who is on a call* (for the service, right after the AudioSocket connection):
   `GET https://<pbx>/api/v1/apps/<id>/calls/<uuid>` with the same token. Incoming:
   `{"uuid", "direction": "in", "from", "from_e164", "name", "did", "verified"}`. `verified` is true

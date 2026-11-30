@@ -349,8 +349,10 @@ voice bot. The service needs no AMI or ARI access:
   `{"uuid", "direction": "out", "to"}`. Kept 15 minutes in memory: `404` for unknown, another
   app's or older calls, or after a restart of patchbay-web. To decide by caller (e.g. a guest mode)
   leave the app's PIN empty and let the service ask for its own PIN, with its own lock against
-  guessing. Both describe who *started* the call: a person can hand it on afterwards (attended
-  transfer), so ask again before anything sensitive.
+  guessing. Both describe who *started* the call and do not change later: a person can hand it on
+  afterwards (attended transfer), so ask for the service's own PIN again before anything
+  sensitive. Calls that reach the app through a Local leg (click-to-call, call group ringing) are
+  never verified. A UUID already used by another app's call is refused (`409`).
 - *External numbers* only with "Outbound calls" (dialling classes, like a person's; never
   emergency) on the app page: `"to"` is then also a phone number (digits, optionally `+`), dialled
   through the dial rules (`sub-outbound`) with the app's classes and its "Caller ID" (an own number

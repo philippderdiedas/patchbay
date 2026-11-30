@@ -976,6 +976,9 @@ pub async fn api_call(State(app): State<AppState>, Path(id): Path<i32>, headers:
     let codec = if s("codec") == "slin" { "slin" } else { "slin16" };
     let clean_name: String = name.chars().filter(|c| !matches!(c, '"' | '\r' | '\n' | ',' | '<' | '>' | '\\')).collect();
     let callerid = format!("\"{clean_name}\" <{number}>");
+    if uuid_taken(&uuid, id) {
+        return api_error(StatusCode::CONFLICT, "uuid already used by another call");
+    }
     let is_person = to.len() == 4 && to.chars().all(|c| c.is_ascii_digit()) && !to.starts_with('0');
     if !is_person {
         return api_external(&app, id, number, &config, to, &uuid, &target, codec, &callerid).await;
@@ -1110,12 +1113,17 @@ fn remember_call(uuid: &str, info: CallInfo) {
     m.insert(uuid.to_string(), info);
 }
 
+/// The UUID belongs to a call of another app (a service must not overwrite another's call info)
+fn uuid_taken(uuid: &str, app_id: i32) -> bool {
+    recall(uuid).is_some_and(|c| c.app_id != app_id)
+}
+
 fn recall(uuid: &str) -> Option<CallInfo> {
     let g = CALL_INFO.lock().unwrap();
     g.as_ref()?.get(uuid).filter(|c| c.at.elapsed() < CALL_INFO_TTL).cloned()
 }
 
-/// Caller ID text from the dialplan: printable, at most 80 characters
+/// Caller ID text from the dialplan: printable, at most `max` characters
 fn clean(s: &str, max: usize) -> String {
     s.chars().filter(|c| !c.is_control()).take(max).collect()
 }

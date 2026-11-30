@@ -334,14 +334,16 @@ voice bot. The service needs no AMI or ARI access:
   curl -X POST https://<pbx>/api/v1/apps/<id>/calls -H "Authorization: Bearer <token>" \
     -H "Content-Type: application/json" -d '{"to": "1000", "uuid": "<uuid4>"}'
   ```
-  Patchbay rings the person's devices (like a call group member: no forwards, no voicemail) with
-  the app's number and name as caller; when the person answers, the call goes to the service with
-  that UUID as the first frame, so the service knows which of its calls it is. Only persons, never
-  external numbers or trunks; "Persons to call" limits them further (empty: every active person).
-  At most 20 calls per minute and app. Answers: `202 {"uuid": …}` once Asterisk took the call (the
-  service learns about an answer by the AudioSocket connection; no connection within its own
-  timeout means not answered), `401` token/app, `400` values, `403` person not allowed, `404` no
-  such active person, `429` too many calls, `502` Asterisk refused. Audit log: `app.api_call`.
+  Patchbay rings the person's devices for up to 30 s (like a call group member: no forwards, no
+  voicemail) with the app's number as caller (and its name, unless the person has an own contact
+  for that number); when the person answers, the call goes to the service with that UUID as the
+  first frame, so the service knows which of its calls it is. Only persons, never external numbers
+  or trunks; "Persons to call" limits them further (empty: every active person; the list keeps the
+  persons, not the extensions). At most 20 calls per minute and app. Answers: `202 {"uuid": …}`
+  once Asterisk took the call (the service learns about an answer by the AudioSocket connection;
+  none within about 35 s means not answered or busy), `401` token/app, `400` values, `403` person
+  not allowed, `404` no such active person, `409` person on DND or the app has no valid service
+  address, `429` too many calls, `502` Asterisk refused, `503` database. Audit log: `app.api_call`.
 
 **Conferences:** room PIN and moderator PIN are optional and stored in plain text (Asterisk must
 compare them; they are no PBX credentials). Give every conference reachable from an external

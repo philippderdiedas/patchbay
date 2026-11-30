@@ -394,11 +394,12 @@ pub async fn save(State(app): State<AppState>, u: CurrentUser, Path(id): Path<i3
                 return Err(AppError::BadRequest("PIN: 4–12 digits or empty.".into()));
             }
             let codec = if f.codec == "slin" { "slin" } else { "slin16" };
-            let targets = check_call_targets(&app.db, &f.targets).await?;
+            let (targets, target_ids) = check_call_targets(&app.db, &f.targets).await?;
             cfg.insert("target".into(), t.into());
             cfg.insert("pin".into(), f.pin.clone().into());
             cfg.insert("codec".into(), codec.into());
             cfg.insert("targets".into(), targets.into());
+            cfg.insert("target_users".into(), target_ids.into());
         }
         _ => {}
     }
@@ -750,27 +751,29 @@ pub fn check_audiosocket_target(s: &str) -> Result<String, String> {
     Ok(addr.to_string())
 }
 
-/// Persons the API may call: extensions separated by commas or spaces, each an active person;
-/// empty = every active person. Returns them as "1000,1001".
-async fn check_call_targets(db: &PgPool, s: &str) -> Result<String, AppError> {
+/// Persons the API may call: extensions separated by commas or spaces, each a person (not deleted;
+/// a disabled one is refused when called); empty = every active person. Returns the extensions
+/// as "1000,1001" (shown on the page) and the persons' ids, which the API checks: an extension
+/// given to somebody else later does not make that person callable.
+async fn check_call_targets(db: &PgPool, s: &str) -> Result<(String, Vec<i32>), AppError> {
     let mut out: Vec<String> = vec![];
+    let mut ids: Vec<i32> = vec![];
     for t in s.split(|c: char| c == ',' || c.is_whitespace()).filter(|t| !t.is_empty()) {
         if t.len() != 4 || !t.chars().all(|c| c.is_ascii_digit()) || t.starts_with('0') {
             return Err(AppError::BadRequest(format!("Persons to call: {t} is no extension (4 digits).")));
         }
-        let ok: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM users WHERE extension::text = $1 AND deleted_at IS NULL)")
+        let id: Option<i32> = sqlx::query_scalar("SELECT id FROM users WHERE extension::text = $1 AND deleted_at IS NULL")
             .bind(t)
-            .fetch_one(db)
+            .fetch_optional(db)
             .await
             .map_err(anyhow::Error::from)?;
-        if !ok {
-            return Err(AppError::BadRequest(format!("Persons to call: {t} is no person.")));
-        }
-        if !out.iter().any(|o| o == t) {
+        let Some(id) = id else { return Err(AppError::BadRequest(format!("Persons to call: {t} is no person."))) };
+        if !ids.contains(&id) {
             out.push(t.to_string());
+            ids.push(id);
         }
     }
-    Ok(out.join(","))
+    Ok((out.join(","), ids))
 }
 
 /// "8-4-4-4-12" hex digits: the service's correlation id, which goes into the Dial string and comes
@@ -820,7 +823,9 @@ pub async fn token_create(State(app): State<AppState>, crate::auth::Admin(u): cr
     db::audit(&app.db, &u.session.sub, "app.token_create", &format!("app:{}", a.number), serde_json::json!({})).await?;
     let token_row = token_info(&app.db, id).await?;
     let api_url = format!("{}/api/v1/apps/{id}/calls", app.cfg.public_url.trim_end_matches('/'));
-    render(AppPage { c: Ctx::new(&app, &u), a, media: vec![], members: vec![], token: token_row, new_token: token, api_url })
+    let mut resp = render(AppPage { c: Ctx::new(&app, &u), a, media: vec![], members: vec![], token: token_row, new_token: token, api_url })?;
+    resp.headers_mut().insert(axum::http::header::CACHE_CONTROL, axum::http::HeaderValue::from_static("no-store"));
+    Ok(resp)
 }
 
 /// POST /apps/{id}/token/delete: revokes the API token.
@@ -859,13 +864,19 @@ fn api_error(status: axum::http::StatusCode, msg: &str) -> Response {
 }
 
 /// POST /api/v1/apps/{id}/calls with `Authorization: Bearer <token>` and {"to": "1000", "uuid": …}:
-/// rings the person's devices (Local/<extension>@group-member, no forwards or voicemail) with the
-/// app as caller; when answered, the call goes to the app's AudioSocket service with that UUID
-/// (context app-call). Only persons (the app's list, or all), never external numbers: the service
-/// needs no AMI/ARI access. 202 {"uuid": …} once Asterisk accepted the call.
+/// rings the person's devices (Local/<extension>@group-member, no forwards or voicemail; not when
+/// the person has DND on) for up to 30 s with the app as caller; when answered, the call goes to
+/// the app's AudioSocket service with that UUID (context app-call). Only persons (the app's list,
+/// or all), never external numbers: the service needs no AMI/ARI access. 202 {"uuid": …} once
+/// Asterisk took the call (Async Originate: whether it is answered, the service learns from the
+/// AudioSocket connection).
 pub async fn api_call(State(app): State<AppState>, Path(id): Path<i32>, headers: axum::http::HeaderMap, body: axum::body::Bytes) -> Response {
     use axum::http::StatusCode;
-    let token = headers.get(axum::http::header::AUTHORIZATION).and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer ")).map(str::trim).unwrap_or("");
+    let auth = headers.get(axum::http::header::AUTHORIZATION).and_then(|v| v.to_str().ok()).unwrap_or("");
+    let token = match auth.split_once(' ') {
+        Some((scheme, t)) if scheme.eq_ignore_ascii_case("bearer") => t.trim(),
+        _ => "",
+    };
     if token.is_empty() {
         return api_error(StatusCode::UNAUTHORIZED, "token missing");
     }
@@ -901,24 +912,30 @@ pub async fn api_call(State(app): State<AppState>, Path(id): Path<i32>, headers:
         return api_error(StatusCode::BAD_REQUEST, "uuid: 8-4-4-4-12 hex digits");
     }
     let s = |k: &str| config.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
-    let allowed = s("targets");
-    if !allowed.is_empty() && !allowed.split(',').any(|t| t == to) {
-        return api_error(StatusCode::FORBIDDEN, "this app may not call that extension");
-    }
     let Ok(target) = check_audiosocket_target(&s("target")) else {
         return api_error(StatusCode::CONFLICT, "the app has no valid service address");
     };
-    let person: Result<bool, _> = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM users WHERE extension::text = $1 AND enabled AND deleted_at IS NULL)")
-        .bind(to)
-        .fetch_one(&app.db)
-        .await;
-    match person {
-        Ok(true) => {}
-        Ok(false) => return api_error(StatusCode::NOT_FOUND, "no active person with that extension"),
+    // an active person with phone permission (as a call to the extension would need)
+    let person: Result<Option<(i32, bool)>, _> =
+        sqlx::query_as("SELECT id, dnd FROM users WHERE extension::text = $1 AND enabled AND phone_allowed AND deleted_at IS NULL")
+            .bind(to)
+            .fetch_optional(&app.db)
+            .await;
+    let (uid, dnd) = match person {
+        Ok(Some(p)) => p,
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "no active person with that extension"),
         Err(e) => {
             tracing::warn!("app call API: {e:#}");
             return api_error(StatusCode::SERVICE_UNAVAILABLE, "database");
         }
+    };
+    // the app's list holds person ids (an extension given to somebody else later does not count)
+    let listed: Vec<i64> = config.get("target_users").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|v| v.as_i64()).collect()).unwrap_or_default();
+    if !s("targets").is_empty() && !listed.contains(&(uid as i64)) {
+        return api_error(StatusCode::FORBIDDEN, "this app may not call that person");
+    }
+    if dnd {
+        return api_error(StatusCode::CONFLICT, "the person has do not disturb on");
     }
     if !api_rate_ok(id) {
         return api_error(StatusCode::TOO_MANY_REQUESTS, "too many calls, at most 20 per minute");

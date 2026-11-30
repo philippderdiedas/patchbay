@@ -33,7 +33,7 @@ struct Status {
     devices_total: i64,
     devices_registered: i64,
     channels: i64,
-    /// wrong app PINs (dial-through, conference) in the last hour (audit log, app.pin_failed)
+    /// wrong app PINs (dial-through, conference, voice service) in the last hour (audit log, app.pin_failed)
     pin_failures: i64,
     /// apps whose PIN was locked within the last 15 minutes ("app:<number>"), i.e. probably still are
     pin_locked: Vec<String>,

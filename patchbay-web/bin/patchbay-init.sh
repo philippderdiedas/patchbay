@@ -61,13 +61,26 @@ DB_NAME=${PBX_DB_NAME:-pbx}
 DB_OWNER=${PBX_DB_OWNER:-pbx}
 DB_SSL=${PBX_DB_SSLMODE:-}
 case "$DB_HOST" in ''|*[!A-Za-z0-9.:-]*) die "PBX_DB_HOST=$DB_HOST: host name or IP address" ;; esac
+# a single ":" is host:port, not an IPv6 address (the port goes into PBX_DB_PORT)
+case "$DB_HOST" in *:*:*) ;; *:*) die "PBX_DB_HOST=$DB_HOST: the port goes into PBX_DB_PORT" ;; esac
 case "$DB_PORT" in ''|*[!0-9]*) die "PBX_DB_PORT=$DB_PORT: a port number" ;; esac
+[ "$DB_PORT" -ge 1 ] && [ "$DB_PORT" -le 65535 ] || die "PBX_DB_PORT=$DB_PORT: 1–65535"
 case "$DB_NAME$DB_OWNER" in *[!a-z0-9_]*) die "PBX_DB_NAME/PBX_DB_OWNER: lower-case letters, digits and _ only" ;; esac
-case "$DB_SSL" in ''|disable|allow|prefer|require|verify-ca|verify-full) ;; *) die "PBX_DB_SSLMODE=$DB_SSL: disable, allow, prefer, require, verify-ca or verify-full" ;; esac
+# verify-ca/verify-full would need the server's CA in every client (libpq, psqlODBC, rustls): not offered
+case "$DB_SSL" in ''|disable|allow|prefer|require) ;; *) die "PBX_DB_SSLMODE=$DB_SSL: disable, allow, prefer or require" ;; esac
 # IPv6 addresses in brackets inside the URL
 case "$DB_HOST" in *:*) DB_URLHOST="[$DB_HOST]" ;; *) DB_URLHOST=$DB_HOST ;; esac
 DB_QUERY=${DB_SSL:+?sslmode=$DB_SSL}
-dsn() { echo "postgres://$1:$2@$DB_URLHOST:$DB_PORT/$DB_NAME$DB_QUERY"; }
+# urlenc <text>: percent-encodes everything but unreserved characters (an operator's owner password
+# may contain @ / ? # % …; the generated ones are hex)
+urlenc() {
+    printf '%s' "$1" | od -An -v -tx1 | tr -s ' \n' '  ' | tr ' ' '\n' | while read -r b; do
+        [ -n "$b" ] || continue
+        c=$(printf "\\$(printf '%03o' "0x$b")")
+        case "$c" in [A-Za-z0-9._~-]) printf '%s' "$c" ;; *) printf '%%%s' "$(echo "$b" | tr a-f A-F)" ;; esac
+    done
+}
+dsn() { echo "postgres://$1:$(urlenc "$2")@$DB_URLHOST:$DB_PORT/$DB_NAME$DB_QUERY"; }
 
 # --- master secrets ------------------------------------------------------------------------------
 install -d -m 700 "$S"

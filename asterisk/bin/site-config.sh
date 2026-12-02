@@ -182,9 +182,10 @@ DB_PORT=${PBX_DB_PORT:-5432}
 DB_NAME=${PBX_DB_NAME:-pbx}
 DB_SSL=${PBX_DB_SSLMODE:-}
 case "$DB_HOST" in ''|*[!A-Za-z0-9.:-]*) echo "site-config: PBX_DB_HOST=$DB_HOST: host name or IP address" >&2; exit 1 ;; esac
+case "$DB_HOST" in *:*:*) ;; *:*) echo "site-config: PBX_DB_HOST=$DB_HOST: the port goes into PBX_DB_PORT" >&2; exit 1 ;; esac
 case "$DB_PORT" in ''|*[!0-9]*) echo "site-config: PBX_DB_PORT=$DB_PORT: a port number" >&2; exit 1 ;; esac
 case "$DB_NAME" in ''|*[!a-z0-9_]*) echo "site-config: PBX_DB_NAME=$DB_NAME: lower-case letters, digits and _" >&2; exit 1 ;; esac
-case "$DB_SSL" in ''|disable|allow|prefer|require|verify-ca|verify-full) ;; *) echo "site-config: PBX_DB_SSLMODE=$DB_SSL unknown" >&2; exit 1 ;; esac
+case "$DB_SSL" in ''|disable|allow|prefer|require) ;; *) echo "site-config: PBX_DB_SSLMODE=$DB_SSL: disable, allow, prefer or require" >&2; exit 1 ;; esac
 {
     echo "; Generated at container start (asterisk/bin/site-config.sh)."
     echo "[pbx]"

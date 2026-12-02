@@ -118,17 +118,18 @@ By default the database is the `postgres` service of `deploy/compose.yml` on `12
 (database and owner `pbx`). Another or a managed PostgreSQL (13 or newer):
 
 - `PBX_DB_HOST`, `PBX_DB_PORT`, `PBX_DB_NAME`, `PBX_DB_OWNER` and, if needed, `PBX_DB_SSLMODE`
-  (`require`, `verify-full` …) in the env file. patchbay-init writes the DSNs of patchbay-web and
+  (`disable`, `allow`, `prefer` or `require`: encrypted, but the server certificate is not verified;
+  put the database in a trusted network) in the env file. patchbay-init writes the DSNs of patchbay-web and
   the migrations from them, Asterisk's `odbc.ini` is rendered from them at its start, and the
   `backup` service dumps from there.
-- The database must exist; the owner role needs `CREATEROLE` (the first migration creates the login
-  roles `pbxweb` and `asterisk`, so one Patchbay per PostgreSQL cluster) and owns the database or
-  may create in its `public` schema.
+- The database must exist and belong to the owner role; the owner needs `CREATEROLE` (the first
+  migration creates the login roles `pbxweb` and `asterisk`, so one Patchbay per PostgreSQL cluster).
 - Put the owner's password into `$PBX_DIR/secrets/pg_password` before the first start (patchbay-init
   never overwrites an existing secret). The passwords of `pbxweb` and `asterisk` are generated and set
   by the migrations as usual; where `pg_authid` is not readable (managed services) they are set again
   at every start, which is harmless.
-- Leave out the `postgres` service and the dependency on it, e.g. in `docker-compose.override.yml`:
+- Leave out the `postgres` service and the dependency on it, e.g. in `docker-compose.override.yml`
+  (`!reset` needs Docker Compose 2.24.4 or newer):
   ```yaml
   services:
     postgres: { profiles: [disabled] }
@@ -136,6 +137,11 @@ By default the database is the `postgres` service of `deploy/compose.yml` on `12
   ```
 - PostgreSQL must accept the PBX host (its `pg_hba.conf` / firewall); the `pg_hba.conf` patchbay-init
   writes is only for the local service.
+- The `backup` service runs `pg_dump` of PostgreSQL 17, which cannot dump a newer server: for 18 or
+  newer change its image. Restore with `pg_restore -h <host> -p <port> -U <owner> -d <database>
+  --clean --if-exists --no-owner` from a container of the PostgreSQL image.
+- `deploy/pbxctl` talks to the local `postgres` container and does not work with an external
+  database; use the web interface.
 
 ## Site and web interface (patchbay-web)
 
@@ -702,7 +708,8 @@ once by hand with `docker compose run --rm --entrypoint acme.sh acme --issue …
 `docker compose --profile backup up -d` (or `COMPOSE_PROFILES=backup`) runs a container of the
 PostgreSQL image that writes `pg_dump -Fc` of the database daily to
 `$PBX_DIR/backup/pbx-<date>-<time>.dump` (mode 600) and deletes older dumps. It connects via TCP to
-127.0.0.1 with the owner password from `secrets/postgres/pg_password`.
+the database (`PBX_DB_HOST`, default 127.0.0.1) with the owner password from
+`secrets/postgres/pg_password` (an external database: see "External PostgreSQL").
 
 ```sh
 docker compose run --rm backup now                       # immediate dump

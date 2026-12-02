@@ -3,7 +3,8 @@
 //! build.rs) and sets the passwords of the login roles from secret files.
 //!
 //! Runs as the owner role `pbx` (DDL, CREATE ROLE), not as patchbay-web's restricted role `pbxweb`:
-//!   PBX_MIGRATE_DATABASE_URL_FILE   file with postgres://pbx:<pw>@host:port/pbx
+//!   PBX_MIGRATE_DATABASE_URL_FILE   file with postgres://<owner>:<pw>@host:port/<database>
+//!                                   (written by patchbay-init from PBX_DB_*)
 //!                                   (or PBX_MIGRATE_DATABASE_URL, for development)
 //!   PBX_DB_PASSWORD_PBXWEB_FILE     password of role pbxweb   (optional, skipped when unset)
 //!   PBX_DB_PASSWORD_ASTERISK_FILE   password of role asterisk (optional, skipped when unset)

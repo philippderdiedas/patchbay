@@ -175,6 +175,26 @@ secret() {
     case "$v" in ''|*[!A-Za-z0-9._~+/=@%^*-]*) echo "site-config: /etc/asterisk-secrets/$1 is empty or has unsupported characters" >&2; exit 1 ;; esac
     printf '%s' "$v"
 }
+# Database address for res_odbc (unixODBC reads /etc/odbc.ini; same variables and defaults as
+# patchbay-init): PBX_DB_HOST, PBX_DB_PORT, PBX_DB_NAME, PBX_DB_SSLMODE
+DB_HOST=${PBX_DB_HOST:-127.0.0.1}
+DB_PORT=${PBX_DB_PORT:-5432}
+DB_NAME=${PBX_DB_NAME:-pbx}
+DB_SSL=${PBX_DB_SSLMODE:-}
+case "$DB_HOST" in ''|*[!A-Za-z0-9.:-]*) echo "site-config: PBX_DB_HOST=$DB_HOST: host name or IP address" >&2; exit 1 ;; esac
+case "$DB_PORT" in ''|*[!0-9]*) echo "site-config: PBX_DB_PORT=$DB_PORT: a port number" >&2; exit 1 ;; esac
+case "$DB_NAME" in ''|*[!a-z0-9_]*) echo "site-config: PBX_DB_NAME=$DB_NAME: lower-case letters, digits and _" >&2; exit 1 ;; esac
+case "$DB_SSL" in ''|disable|allow|prefer|require|verify-ca|verify-full) ;; *) echo "site-config: PBX_DB_SSLMODE=$DB_SSL unknown" >&2; exit 1 ;; esac
+{
+    echo "; Generated at container start (asterisk/bin/site-config.sh)."
+    echo "[pbx]"
+    echo "Driver     = PostgreSQL Unicode"
+    echo "Servername = $DB_HOST"
+    echo "Port       = $DB_PORT"
+    echo "Database   = $DB_NAME"
+    [ -z "$DB_SSL" ] || echo "SSLmode    = $DB_SSL"
+} > /etc/odbc.ini
+chmod 644 /etc/odbc.ini
 {
     echo "; Generated at container start (asterisk/bin/site-config.sh)."
     echo "username => asterisk"

@@ -103,7 +103,7 @@ them to a registry and set `PBX_IMAGE_PREFIX`.
 ### Migrations
 
 patchbay-web applies the embedded `db/migrations/*.sql` at every start (`patchbay-web migrate`, run by
-`patchbay-start` as the owner role `pbx` before patchbay-web itself starts): in name order, skipping those
+`patchbay-start` as the owner role, `pbx` or `PBX_DB_OWNER`, before patchbay-web itself starts): in name order, skipping those
 recorded in `schema_migrations`; each file and its row are committed in one transaction (a failed
 migration leaves no trace and is retried next time). A PostgreSQL advisory lock serialises
 concurrent runners. Afterwards it sets the passwords of the login roles `pbxweb` and `asterisk` from
@@ -111,6 +111,31 @@ the secret files (as SCRAM verifiers; unchanged passwords are left alone). A new
 image (e.g. after a rollback) is only logged as a warning. Asterisk caches devices in memory;
 patchbay-web empties these caches at every start, so schema or data changes apply even when the Asterisk
 container kept running.
+
+### External PostgreSQL
+
+By default the database is the `postgres` service of `deploy/compose.yml` on `127.0.0.1:5432`
+(database and owner `pbx`). Another or a managed PostgreSQL (13 or newer):
+
+- `PBX_DB_HOST`, `PBX_DB_PORT`, `PBX_DB_NAME`, `PBX_DB_OWNER` and, if needed, `PBX_DB_SSLMODE`
+  (`require`, `verify-full` …) in the env file. patchbay-init writes the DSNs of patchbay-web and
+  the migrations from them, Asterisk's `odbc.ini` is rendered from them at its start, and the
+  `backup` service dumps from there.
+- The database must exist; the owner role needs `CREATEROLE` (the first migration creates the login
+  roles `pbxweb` and `asterisk`, so one Patchbay per PostgreSQL cluster) and owns the database or
+  may create in its `public` schema.
+- Put the owner's password into `$PBX_DIR/secrets/pg_password` before the first start (patchbay-init
+  never overwrites an existing secret). The passwords of `pbxweb` and `asterisk` are generated and set
+  by the migrations as usual; where `pg_authid` is not readable (managed services) they are set again
+  at every start, which is harmless.
+- Leave out the `postgres` service and the dependency on it, e.g. in `docker-compose.override.yml`:
+  ```yaml
+  services:
+    postgres: { profiles: [disabled] }
+    backup: { depends_on: !reset {} }
+  ```
+- PostgreSQL must accept the PBX host (its `pg_hba.conf` / firewall); the `pg_hba.conf` patchbay-init
+  writes is only for the local service.
 
 ## Site and web interface (patchbay-web)
 

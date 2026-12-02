@@ -164,10 +164,11 @@ services:
         KEEP=$${PBX_BACKUP_KEEP:-14}; AT=$${PBX_BACKUP_TIME:-03:30}
         case "$$KEEP" in ''|0*|*[!0-9]*) echo "PBX_BACKUP_KEEP must be a positive number" >&2; exit 1 ;; esac
         export TZ="$${PBX_TIMEZONE:-$${TZ:-UTC}}" PGPASSWORD="$$(cat /run/pbx/pg_password)"
+        [ -z "$${PBX_DB_SSLMODE:-}" ] || export PGSSLMODE="$$PBX_DB_SSLMODE"
         umask 077
         dump() {
           f=/backup/pbx-$$(date +%Y%m%d-%H%M%S).dump
-          if pg_dump -h 127.0.0.1 -p 5432 -U pbx -d pbx -Fc -f "$$f.tmp"; then
+          if pg_dump -h "$${PBX_DB_HOST:-127.0.0.1}" -p "$${PBX_DB_PORT:-5432}" -U "$${PBX_DB_OWNER:-pbx}" -d "$${PBX_DB_NAME:-pbx}" -Fc -f "$$f.tmp"; then
             mv "$$f.tmp" "$$f"; echo "backup $$f ($$(du -h "$$f" | cut -f1))"
             ls -1t /backup/pbx-*.dump | tail -n +$$((KEEP + 1)) | xargs -r rm -f --
           else

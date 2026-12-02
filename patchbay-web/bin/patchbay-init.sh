@@ -19,8 +19,10 @@
 #   media/ voicemail/ generated/ backup/ acme/
 # UIDs/GIDs: 65534 patchbay-web, 999 the asterisk group (Asterisk image) and the postgres user (postgres image).
 #
-# Environment: PBX_HOSTNAME (subject of the interim certificate). Random values come from the kernel
-# CSPRNG via `openssl rand` (hex).
+# Environment: PBX_HOSTNAME (subject of the interim certificate); PBX_DB_HOST, PBX_DB_PORT,
+# PBX_DB_NAME, PBX_DB_OWNER, PBX_DB_SSLMODE (the database, default the local PostgreSQL service:
+# 127.0.0.1:5432, database and owner pbx). Random values come from the kernel CSPRNG via
+# `openssl rand` (hex).
 set -eu
 umask 077
 
@@ -51,6 +53,21 @@ put() {
 text() {
     cat > "$1.tmp" && chown "$2" "$1.tmp" && chmod "$3" "$1.tmp" && mv "$1.tmp" "$1"
 }
+
+# --- database address (DSNs below; Asterisk's odbc.ini: site-config.sh) -----------------------------
+DB_HOST=${PBX_DB_HOST:-127.0.0.1}
+DB_PORT=${PBX_DB_PORT:-5432}
+DB_NAME=${PBX_DB_NAME:-pbx}
+DB_OWNER=${PBX_DB_OWNER:-pbx}
+DB_SSL=${PBX_DB_SSLMODE:-}
+case "$DB_HOST" in ''|*[!A-Za-z0-9.:-]*) die "PBX_DB_HOST=$DB_HOST: host name or IP address" ;; esac
+case "$DB_PORT" in ''|*[!0-9]*) die "PBX_DB_PORT=$DB_PORT: a port number" ;; esac
+case "$DB_NAME$DB_OWNER" in *[!a-z0-9_]*) die "PBX_DB_NAME/PBX_DB_OWNER: lower-case letters, digits and _ only" ;; esac
+case "$DB_SSL" in ''|disable|allow|prefer|require|verify-ca|verify-full) ;; *) die "PBX_DB_SSLMODE=$DB_SSL: disable, allow, prefer, require, verify-ca or verify-full" ;; esac
+# IPv6 addresses in brackets inside the URL
+case "$DB_HOST" in *:*) DB_URLHOST="[$DB_HOST]" ;; *) DB_URLHOST=$DB_HOST ;; esac
+DB_QUERY=${DB_SSL:+?sslmode=$DB_SSL}
+dsn() { echo "postgres://$1:$2@$DB_URLHOST:$DB_PORT/$DB_NAME$DB_QUERY"; }
 
 # --- master secrets ------------------------------------------------------------------------------
 install -d -m 700 "$S"
@@ -96,7 +113,7 @@ new "$W/cookie_key" 64
 # key for secrets stored in the database (trunk passwords), AES-256-GCM
 new "$W/secret_key" 32
 # patchbay-web uses its own role without DDL rights (db/migrations/0001_initial.sql)
-echo "postgres://pbxweb:$(cat "$S/pbxweb_db_pw")@127.0.0.1:5432/pbx" | text "$W/database_url" $WEB:$WEB 600
+dsn pbxweb "$(cat "$S/pbxweb_db_pw")" | text "$W/database_url" $WEB:$WEB 600
 put "$S/ami_pw" "$W/ami_pw" $WEB:$WEB 600
 put "$S/ari_pw" "$W/ari_pw" $WEB:$WEB 600
 put "$S/internal_key" "$W/internal_key" $WEB:$WEB 600
@@ -108,7 +125,8 @@ chown -R $WEB:$WEB "$W"; chmod 700 "$W"; find "$W" -maxdepth 1 -type f -exec chm
 # --- migrate (UID 65534): owner DSN and the passwords it sets on the login roles --------------------
 M=$S/migrate
 install -d -m 700 "$M"
-echo "postgres://pbx:$(cat "$S/pg_password")@127.0.0.1:5432/pbx" | text "$M/database_url" $WEB:$WEB 600
+# owner role: pg_password is its password (an external database: the operator puts it there first)
+dsn "$DB_OWNER" "$(cat "$S/pg_password")" | text "$M/database_url" $WEB:$WEB 600
 put "$S/pbxweb_db_pw" "$M/pbxweb_db_pw" $WEB:$WEB 600
 put "$S/asterisk_db_pw" "$M/asterisk_db_pw" $WEB:$WEB 600
 chown $WEB:$WEB "$M"; chmod 700 "$M"

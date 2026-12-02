@@ -3,7 +3,7 @@
 -- Design and the reasons behind it: docs/architecture.md (data model, security model).
 -- Later changes come as further numbered files.
 --
--- Roles: the migrations run as the database owner (pbx). patchbay-web uses the role pbxweb (data, no
+-- Roles: the migrations run as the database owner (pbx, or PBX_DB_OWNER; default privileges below apply to it as the running role). patchbay-web uses the role pbxweb (data, no
 -- DDL), Asterisk the role asterisk (reads only what the dialplan and realtime need, writes CDR).
 -- Their passwords are set by `patchbay-web migrate` from secret files.
 
@@ -2037,11 +2037,11 @@ GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE voicemails TO pbxweb;
 
 GRANT ALL ON SEQUENCE voicemails_id_seq TO pbxweb;
 
-ALTER DEFAULT PRIVILEGES FOR ROLE pbx IN SCHEMA public GRANT ALL ON SEQUENCES TO pbxweb;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON SEQUENCES TO pbxweb;
 
-ALTER DEFAULT PRIVILEGES FOR ROLE pbx IN SCHEMA public GRANT ALL ON FUNCTIONS TO pbxweb;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON FUNCTIONS TO pbxweb;
 
-ALTER DEFAULT PRIVILEGES FOR ROLE pbx IN SCHEMA public GRANT SELECT,INSERT,DELETE,UPDATE ON TABLES TO pbxweb;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT,INSERT,DELETE,UPDATE ON TABLES TO pbxweb;
 
 -- ================================================================================================
 -- Initial data

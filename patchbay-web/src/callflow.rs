@@ -254,7 +254,10 @@ pub fn from_cdr(t: Tr, names: &Names, c: &CdrCall) -> CallLine {
     } else {
         let via = names.trunk(&origin).map(|tr| format!("{} {tr}", t.s("via"))).unwrap_or_default();
         hops.push(external(&src, via));
-        if !dst.is_empty() && dst != "did" && dst != "s" {
+        // only legs of a Local channel so far (a call still running: e.g. the members of a call group
+        // ringing in parallel): their dst is a member, not what the caller dialled
+        let local_only = c.channel.as_deref().is_some_and(|ch| ch.starts_with("Local/"));
+        if !local_only && !dst.is_empty() && dst != "did" && dst != "s" {
             hops.push(if dst.len() <= 4 { Hop { text: names.internal(&dst), detail: String::new(), num: None } } else { external(&dst, t.s("number dialled").into()) });
         }
     }
@@ -468,5 +471,26 @@ mod tests {
         // internal call to another site over IAX
         let c = CdrCall { legs: vec!["IAX2/site124-77|ANSWERED".into()], dst: Some("1241003".into()), answered: true, ..c };
         assert_eq!(texts(&from_cdr(EN, &names(), &c))[1..], ["via FabLab [shows 04012345]", "1241003"]);
+    }
+
+    #[test]
+    fn cdr_group_legs_only() {
+        // a call still running: only the call group's member legs are in the CDR so far
+        let c = CdrCall {
+            linkedid: "9".into(),
+            when: String::new(),
+            channel: Some("Local/1011@group-member-00000004;2".into()),
+            src: Some("072478226513".into()),
+            dst: Some("1011".into()),
+            legs: vec!["PJSIP/dev1011-00000008|NO ANSWER".into(), "PJSIP/dev1015-00000007|ANSWERED".into()],
+            answered: true,
+            voicemail: false,
+            billsec: 0,
+            flow: None,
+            duration_s: None,
+            talk_s: None,
+        };
+        // no "→ 1011" as if member 1011 had passed the call on
+        assert_eq!(texts(&from_cdr(EN, &names(), &c)), ["072478226513", "1015 Andreas [iPhone (2012) ✓]"]);
     }
 }

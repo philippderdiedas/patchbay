@@ -137,7 +137,7 @@ table.form tr:has(textarea) th { vertical-align: top; padding-top: 14px; }
 /* Segmented control (theme / language switch) */
 .seg { display: inline-flex; border: var(--border); border-radius: var(--radius-sm); overflow: hidden; }
 .seg button, .seg a { border: 0; border-radius: 0; padding: 4px 9px; font-size: 13px; background: var(--surface); color: var(--fg); text-decoration: none; font-weight: 500; }
-.seg [aria-pressed="true"], .seg .active { background: var(--accent); color: var(--accent-fg); }
+.seg [aria-pressed="true"], .seg .active, .seg .active:visited { background: var(--accent); color: var(--accent-fg); }
 
 /* Widgets */
 .qr svg { width: 260px; height: 260px; background: #fff; padding: 8px; border-radius: var(--radius-sm); }

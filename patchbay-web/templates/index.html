@@ -115,7 +115,7 @@
   <h3>{{ c.t.s("My call groups") }}</h3>
   <p class="muted">{{ c.t.s("Log out of a group when you can't take its calls (e.g. the hotline); your other calls still reach you. The group mailbox stays visible.") }}</p>
   <table>
-    {% for g in groups %}<tr><td>{{ g.number }}</td><td>{{ g.name }}{% if g.queue %} <span class="muted">· {{ c.t.s("queue") }}</span>{% endif %}</td>
+    {% for g in groups %}<tr><td>{{ g.number }}</td><td>{{ g.name }}{% if g.queue %} <span class="muted">· {{ c.t.s("queue") }}</span>{% endif %} · <a href="/groups/{{ g.id }}/calls">{{ c.t.s("Calls") }}</a></td>
       <td>{% if g.logged_in %}<span class="pill ok">{{ c.t.s("logged in") }}</span>{% else %}<span class="pill warn">{{ c.t.s("logged out") }}</span>{% endif %}</td>
       <td><form class="inline" method="post" action="/me/groups/{{ g.id }}/login">
         {% if g.logged_in %}<button>{{ c.t.s("Log out") }}</button>{% else %}<input type="hidden" name="on" value="1"><button class="primary">{{ c.t.s("Log in") }}</button>{% endif %}

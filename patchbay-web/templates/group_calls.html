@@ -1,0 +1,26 @@
+{% extends "base.html" %}
+{% block title %}{{ number }} · {{ name }}{% endblock %}
+{% block content %}
+<div class="card">
+  <h2>{{ number }} · {{ name }} <span class="muted">· {{ c.t.s("Calls") }}</span></h2>
+  {% if calls.is_empty() %}<p class="muted">{{ c.t.s("No calls yet.") }}</p>{% else %}
+  <div class="tablewrap"><table class="stacked">
+    <tr><th>{{ c.t.s("Time") }}</th><th>{{ c.t.s("Caller") }}</th><th>{{ c.t.s("Name") }}</th><th>{{ c.t.s("Result") }}</th></tr>
+    {% for k in calls %}
+    <tr>
+      <td class="nowrap">{{ k.when }}</td>
+      <td data-label="{{ c.t.s("Caller") }}">{% match k.num %}{% when Some with (num) %}{% include "dial.html" %}{% when None %}<span class="muted">{{ k.caller }}</span>{% endmatch %}</td>
+      <td data-label="{{ c.t.s("Name") }}">{{ k.name }}</td>
+      <td data-label="{{ c.t.s("Result") }}">
+        {% if k.ok %}<span class="{% if k.result == "transferred" %}muted{% else %}ok{% endif %}">{{ c.t.s(k.result) }}</span>{% if !k.detail.is_empty() %} <span class="muted">· {{ k.detail }}</span>{% endif %}
+        {% else %}<span class="warn">{{ c.t.s(k.result) }}</span><br>
+          {% match k.callback %}{% when Some with (b) %}<span class="{% if b.reached %}ok{% else %}muted{% endif %}">{% if b.inbound %}↙ {{ c.t.s("called again, answered by") }}{% else if b.reached %}↗ {{ c.t.s("called back by") }}{% else %}↗ {{ c.t.s("call-back attempt by") }}{% endif %} {{ b.who }} · {{ b.when }}</span>
+          {% when None %}<span class="muted">{{ c.t.s("not called back yet") }}</span>{% endmatch %}
+        {% endif %}
+      </td>
+    </tr>
+    {% endfor %}
+  </table></div>{% endif %}
+  <p class="muted">{{ c.t.s("Calls to this group in the last {n} days. Called back: someone dialled the number from a phone of this PBX afterwards, or the caller got through on a later call.").replace("{n}", days.to_string().as_str()) }}</p>
+</div>
+{% endblock %}

@@ -42,6 +42,7 @@ mod holidays;
 mod blocklist;
 mod notes;
 mod flow;
+mod groupcalls;
 mod monitor;
 mod housekeeping;
 mod hints;
@@ -345,7 +346,12 @@ async fn main() -> Result<()> {
         .merge(apps::internal_router(state.clone()))
         .layer(axum::middleware::from_fn_with_state(state.clone(), internal_auth));
     tokio::spawn(async move {
-        match tokio::net::TcpListener::bind("127.0.0.1:8081").await {
+        // the dialplan calls 127.0.0.1:8081; PBX_INTERNAL_LISTEN only for development without Asterisk
+        let addr = std::env::var("PBX_INTERNAL_LISTEN").unwrap_or_else(|_| "127.0.0.1:8081".into());
+        if !addr.starts_with("127.") && !addr.starts_with("[::1]") {
+            tracing::warn!("PBX_INTERNAL_LISTEN={addr} is not a loopback address: the internal key travels unencrypted");
+        }
+        match tokio::net::TcpListener::bind(addr.as_str()).await {
             Ok(l) => {
                 if let Err(e) = axum::serve(l, internal).await {
                     tracing::error!("internal listener: {e}");
@@ -361,6 +367,7 @@ async fn main() -> Result<()> {
         .route("/help", get(help::help))
         .route("/phonebook/status", get(pages::phonebook_status))
         .route("/calls", get(contacts::calls))
+        .route("/groups/{id}/calls", get(groupcalls::page))
         .route("/calls.csv", get(contacts::calls_csv))
         .route("/me/dnd", post(selfservice::ui_dnd))
         .route("/me/claim", post(provision::claim))

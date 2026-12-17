@@ -790,6 +790,8 @@ by phone and the DND/forward feature codes): the host network is shared, so ever
 user `pbx`). Copies go to `secrets/patchbay-web/internal_key` (patchbay-web, `PBX_INTERNAL_KEY_FILE`) and
 `secrets/asterisk/internal_key` (rendered into the dialplan global `PBX_INTERNAL_KEY` at Asterisk
 container start). After changing it, `docker compose up -d --force-recreate asterisk patchbay-web`.
+`PBX_INTERNAL_LISTEN` moves that listener (only for development without Asterisk, e.g. when 8081 is taken;
+the dialplan always calls `127.0.0.1:8081`).
 
 ## Example
 

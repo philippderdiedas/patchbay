@@ -92,7 +92,17 @@ impl Names {
         self.trunks.get(ep.strip_prefix("IAX2/").unwrap_or(ep)).cloned().or_else(|| ep.starts_with("IAX2/").then(|| ep[5..].to_string()))
     }
 
-    fn internal(&self, number: &str) -> String {
+    /// "1020 Tim" for a device endpoint, the trunk name for a trunk, else None
+    pub fn party(&self, ep: &str) -> Option<String> {
+        self.device(ep).map(|h| h.text).or_else(|| self.trunk(ep))
+    }
+
+    /// (extension, person) of a device endpoint (not a trunk)
+    pub fn device_owner(&self, ep: &str) -> Option<(i16, &str)> {
+        self.devices.get(ep).map(|(_, _, ext, person)| (*ext, person.as_str()))
+    }
+
+    pub fn internal(&self, number: &str) -> String {
         match self.numbers.get(number) {
             Some(n) if !n.is_empty() => format!("{number} {n}"),
             _ => number.to_string(),
@@ -100,10 +110,14 @@ impl Names {
     }
 }
 
+/// A number that can be dialled back (digits and "+", not a name or "anonymous")
+pub fn dialable(n: &str) -> bool {
+    !n.is_empty() && n.chars().all(|c| c.is_ascii_digit() || c == '+')
+}
+
 fn external(n: &str, detail: String) -> Hop {
     let clean = n.trim();
-    let dialable = !clean.is_empty() && clean.chars().all(|c| c.is_ascii_digit() || c == '+');
-    Hop { text: if clean.is_empty() { "?".into() } else { clean.to_string() }, detail, num: dialable.then(|| clean.to_string()) }
+    Hop { text: if clean.is_empty() { "?".into() } else { clean.to_string() }, detail, num: dialable(clean).then(|| clean.to_string()) }
 }
 
 /// Trunk leg: "via <trunk>" (caller ID sent, result unless answered) and the number dialled.
@@ -293,16 +307,11 @@ pub fn contact_label(name: &str, org: &Option<String>) -> String {
     }
 }
 
-/// Adds the contact names to the external numbers of the lines (one query for all numbers).
-pub async fn annotate(db: &PgPool, cc: &str, shared_on: bool, lines: &mut [CallLine]) -> anyhow::Result<()> {
-    let mut e164s: Vec<String> = lines
-        .iter()
-        .flat_map(|l| l.hops.iter().filter_map(|h| h.num.as_deref().and_then(|n| crate::blocklist::full_number(n, cc))))
-        .collect();
-    e164s.sort();
-    e164s.dedup();
+/// "Name (Company)" per E.164 number: shared phone book (if on) and external phone books only,
+/// never the persons' private contacts.
+pub async fn contact_names(db: &PgPool, shared_on: bool, e164s: &[String]) -> anyhow::Result<HashMap<String, String>> {
     if e164s.is_empty() {
-        return Ok(());
+        return Ok(HashMap::new());
     }
     // same choice as for caller names: shared phone book first (by id), then the external books
     let rows: Vec<(String, String, Option<String>)> = sqlx::query_as(
@@ -314,11 +323,25 @@ pub async fn annotate(db: &PgPool, cc: &str, shared_on: bool, lines: &mut [CallL
            FROM external_contacts WHERE phone_e164 = ANY($1) OR mobile_e164 = ANY($1)
          ) x WHERE n = ANY($1) ORDER BY n, prio, k, ext",
     )
-    .bind(&e164s)
+    .bind(e164s)
     .bind(shared_on)
     .fetch_all(db)
     .await?;
-    let by: HashMap<String, String> = rows.into_iter().map(|(n, name, org)| (n, contact_label(&name, &org))).collect();
+    Ok(rows.into_iter().map(|(n, name, org)| (n, contact_label(&name, &org))).collect())
+}
+
+/// Adds the contact names to the external numbers of the lines (one query for all numbers).
+pub async fn annotate(db: &PgPool, cc: &str, shared_on: bool, lines: &mut [CallLine]) -> anyhow::Result<()> {
+    let mut e164s: Vec<String> = lines
+        .iter()
+        .flat_map(|l| l.hops.iter().filter_map(|h| h.num.as_deref().and_then(|n| crate::blocklist::full_number(n, cc))))
+        .collect();
+    e164s.sort();
+    e164s.dedup();
+    if e164s.is_empty() {
+        return Ok(());
+    }
+    let by = contact_names(db, shared_on, &e164s).await?;
     for l in lines.iter_mut() {
         let did = l.did.as_deref().and_then(|d| crate::blocklist::full_number(d, cc));
         for h in l.hops.iter_mut() {
